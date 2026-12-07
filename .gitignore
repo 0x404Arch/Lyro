@@ -3,3 +3,6 @@
 
 # Mac-specific file
 .DS_Store
+
+# Build
+.build
