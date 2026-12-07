@@ -1,0 +1,5 @@
+# Environment variables
+.env
+
+# Mac-specific file
+.DS_Store

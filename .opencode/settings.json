@@ -1,0 +1,106 @@
+{
+  "permissions": {
+    "allow": ["Read", "Edit", "Bash", "WebSearch"]
+  },
+  "agentDirectory": ".opencode/agents",
+  "skillsDirectory": ".opencode/skills",
+  "projectContext": {
+    "name": "Lyro",
+    "type": "cli-application",
+    "languages": ["Go"],
+    "frameworks": ["Cobra"],
+    "libraries": ["Go Standard Library", "net/http"],
+    "description": "A Go-based terminal application that accepts a YouTube or YouTube Music URL, extracts video details, searches Genius for the matching song, retrieves lyrics through a permitted method, and prints them directly in the terminal. This is a Go remake of an older project originally developed using Flutter.",
+    "currentScope": {
+      "phase": 1,
+      "features": [
+        "Accept YouTube and YouTube Music URLs",
+        "Validate URLs and extract video IDs",
+        "Resolve video metadata",
+        "Search Genius using song metadata",
+        "Match the correct song",
+        "Retrieve lyrics through a permitted provider",
+        "Print lyrics in the terminal"
+      ],
+      "outOfScope": [
+        "Music playback",
+        "Audio streaming",
+        "Playlist management",
+        "Queue management",
+        "Volume controls",
+        "Synchronized lyrics",
+        "Karaoke mode",
+        "Database and persistent storage",
+        "Interactive TUI"
+      ]
+    },
+    "entryPoints": [
+      "cmd/lyro/main.go",
+      "internal/cli/root.go",
+      "internal/cli/lookup.go"
+    ],
+    "architecture": {
+      "style": "Modular monolith inspired by Clean Architecture",
+      "layers": {
+        "domain": "Core song, video metadata, lyrics models and business rules",
+        "application": "Lyrics lookup use case and provider interfaces",
+        "infrastructure": "YouTube metadata and Genius API integrations",
+        "cli": "Cobra commands, argument validation and terminal output"
+      },
+      "dependencyRule": "Dependencies should point inward. Domain must not depend on external APIs or CLI frameworks."
+    },
+    "conventions": {
+      "codeStyle": "Idiomatic Go, simple interfaces, small cohesive packages",
+      "errors": "Explicit error handling, contextual wrapping with fmt.Errorf and %w",
+      "context": "Use context.Context for network operations and cancellation",
+      "http": "Use explicit timeouts, validate status codes, limit response bodies and close response bodies",
+      "configuration": "Read API credentials from environment variables; never hardcode secrets",
+      "testing": "Standard Go testing package, table-driven tests and httptest for HTTP integrations",
+      "cli": "Use Cobra for command handling; stdout for results and stderr for errors",
+      "architecture": "Keep provider-specific response models inside infrastructure adapters",
+      "dependencies": "Prefer the Go standard library and avoid unnecessary dependencies",
+      "commits": "Conventional Commits (feat:, fix:, chore:, refactor:, test:, docs:)"
+    },
+    "commands": {
+      "run": "go run ./cmd/lyro",
+      "build": "go build -o bin/lyro ./cmd/lyro",
+      "test": "go test ./...",
+      "testRace": "go test -race ./...",
+      "vet": "go vet ./...",
+      "format": "gofmt -w .",
+      "lint": "golangci-lint run",
+      "check": "go fmt ./... && go vet ./... && go test ./..."
+    },
+    "integrations": {
+      "youtube": {
+        "purpose": "Resolve video metadata from the submitted URL",
+        "requirements": [
+          "Validate supported YouTube URL formats",
+          "Extract video ID",
+          "Retrieve available metadata",
+          "Handle missing or optional metadata"
+        ]
+      },
+      "genius": {
+        "purpose": "Search for the matching song using resolved metadata",
+        "requirements": [
+          "Construct search queries from song title and artist",
+          "Compare search results before selecting a match",
+          "Handle ambiguous and missing results",
+          "Keep lyrics retrieval separate from song search",
+          "Respect provider API capabilities and terms"
+        ]
+      }
+    },
+    "engineeringRules": [
+      "Do not implement features outside the current phase without explicit approval.",
+      "Do not assume Genius Search API returns complete lyrics.",
+      "Verify external API capabilities against official documentation.",
+      "Do not introduce a database or unnecessary abstractions.",
+      "Keep network operations out of CLI presentation code.",
+      "Write tests for malformed URLs, provider failures and song matching.",
+      "Never claim a build or test passed without actually running it.",
+      "Read AGENTS.md and relevant docs before implementing changes."
+    ]
+  }
+}
