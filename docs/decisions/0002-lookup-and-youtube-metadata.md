@@ -4,9 +4,6 @@
 - Date: 2026-12-07
 - Deciders: Lyro project owner
 
-> Update (2026-12-07): the metadata-only CLI wiring that this ADR defers is
-> covered by ADR 0004. This ADR's original decision and rationale are unchanged.
-
 ## Context
 
 Phase 1 must turn a YouTube or YouTube Music URL into a song and its lyrics.

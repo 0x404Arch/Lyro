@@ -377,29 +377,31 @@ func featuredNames(s string) []string {
 	return names
 }
 
-// featureMarker locates the first featured-artist marker in s and returns its
-// byte offset and byte length. Matching is ASCII case-insensitive and runs on
-// the original string so the offsets always slice s correctly, even when
-// lowering a non-ASCII rune would change the string's byte length.
 func featureMarker(s string) (index, length int, ok bool) {
+	lower := strings.ToLower(s)
 	markers := []string{"featuring", "feat.", "feat", "ft.", "ft"}
 	bestIndex := -1
 	bestLength := 0
 
 	for _, marker := range markers {
-		for start := 0; start+len(marker) <= len(s); start++ {
-			if !strings.EqualFold(s[start:start+len(marker)], marker) {
-				continue
+		offset := 0
+		for {
+			found := strings.Index(lower[offset:], marker)
+			if found == -1 {
+				break
 			}
 
+			start := offset + found
 			end := start + len(marker)
-			beforeOK := start == 0 || !isASCIIWordByte(s[start-1])
-			afterOK := end == len(s) || !isASCIIWordByte(s[end])
+			beforeOK := start == 0 || !isASCIIWordByte(lower[start-1])
+			afterOK := end == len(lower) || !isASCIIWordByte(lower[end])
 
 			if beforeOK && afterOK && (bestIndex == -1 || start < bestIndex) {
 				bestIndex = start
 				bestLength = len(marker)
 			}
+
+			offset = end
 		}
 	}
 

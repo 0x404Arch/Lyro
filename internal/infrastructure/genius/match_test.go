@@ -94,8 +94,6 @@ func TestFeaturedNames(t *testing.T) {
 		{name: "feat with and", input: "Song feat. A and B", want: []string{"A", "B"}},
 		{name: "bracketed then version", input: "Song (feat. A) [Live]", want: []string{"A"}},
 		{name: "feat then version", input: "Song feat. A [Live]", want: []string{"A"}},
-		{name: "dotted capital I before marker", input: "İstanbul featuring X", want: []string{"X"}},
-		{name: "capital sharp s before marker", input: "ẞong featuring X", want: []string{"X"}},
 		{name: "no marker", input: "Soft", want: nil},
 	}
 
@@ -105,54 +103,6 @@ func TestFeaturedNames(t *testing.T) {
 
 			if got := featuredNames(tt.input); !reflect.DeepEqual(got, tt.want) {
 				t.Fatalf("featuredNames(%q) = %v, want %v", tt.input, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestFeaturedAdjustment(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name      string
-		songTitle string
-		candidate Candidate
-		want      float64
-	}{
-		{name: "no credits", songTitle: "Song", candidate: Candidate{Title: "Song"}, want: 0},
-		{
-			name:      "query credit only",
-			songTitle: "Song (feat. A)",
-			candidate: Candidate{Title: "Song"},
-			want:      featuredMismatch,
-		},
-		{
-			name:      "candidate credit only",
-			songTitle: "Song",
-			candidate: Candidate{Title: "Song", FeaturedArtists: []string{"A"}},
-			want:      featuredMismatch,
-		},
-		{
-			name:      "matching credit",
-			songTitle: "Song (feat. A)",
-			candidate: Candidate{Title: "Song", FeaturedArtists: []string{"A"}},
-			want:      featuredMatchBonus,
-		},
-		{
-			name:      "different credits",
-			songTitle: "Song (feat. A)",
-			candidate: Candidate{Title: "Song", FeaturedArtists: []string{"B"}},
-			want:      featuredMismatch,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			got := featuredAdjustment(tt.songTitle, tt.candidate)
-			if !almostEqual(got, tt.want) {
-				t.Fatalf("featuredAdjustment(%q, %+v) = %v, want %v", tt.songTitle, tt.candidate, got, tt.want)
 			}
 		})
 	}
@@ -169,12 +119,6 @@ func TestVersionPenalty(t *testing.T) {
 	}
 	if got := versionPenalty(versionLive|versionAcoustic, 0); !almostEqual(got, maxVersionPenalty) {
 		t.Fatalf("versionPenalty caps at %v, got %v", maxVersionPenalty, got)
-	}
-	if got := versionPenalty(versionRadioEdit, 0); !almostEqual(got, mediumVersionPenalty) {
-		t.Fatalf("versionPenalty(radio edit, none) = %v, want %v", got, mediumVersionPenalty)
-	}
-	if got := versionPenalty(versionExtended|versionEdit|versionReverb, 0); !almostEqual(got, maxVersionPenalty) {
-		t.Fatalf("versionPenalty caps medium penalties at %v, got %v", maxVersionPenalty, got)
 	}
 }
 

@@ -101,10 +101,7 @@ Title similarity combines token-set Dice (`0.70`) and rune-bigram Dice
 scores `1.0`. Artist similarity takes the maximum of normalized similarity,
 an asymmetric credit-coverage measure and per-artist comparisons, so a
 collaboration credited as `A & B` can match a candidate whose primary artist is
-`A` and featured artist is `B`. A leading `the` is ignored for similarity, but
-it is not removed from the deduplication key: `The Artist` and `Artist` remain
-distinct credits and therefore produce ambiguity instead of being silently
-merged.
+`A` and featured artist is `B`. A leading `the` is ignored.
 
 Version markers are detected contextually. Bracketed segments, text after
 ` - `, ` | `, ` / ` or ` ~ `, and strong unbracketed markers such as `remix`,

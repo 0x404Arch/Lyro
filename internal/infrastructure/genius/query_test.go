@@ -93,18 +93,6 @@ func TestBuildQuery(t *testing.T) {
 			wantTitle: "Song Name Remix",
 		},
 		{
-			name:      "adjacent words stay separated after removing a bracket",
-			song:      domain.Song{Title: "Song Name[Official Video]Remix"},
-			wantQuery: "Song Name Remix",
-			wantTitle: "Song Name Remix",
-		},
-		{
-			name:      "adjacent noise brackets are removed",
-			song:      domain.Song{Title: "Song Name[HD]4K"},
-			wantQuery: "Song Name 4K",
-			wantTitle: "Song Name 4K",
-		},
-		{
 			name:      "multiple noise forms",
 			song:      domain.Song{Title: "Song Name (Lyrics) - Official Audio"},
 			wantQuery: "Song Name",

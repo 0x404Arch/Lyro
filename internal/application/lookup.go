@@ -66,9 +66,14 @@ func NewLookupService(metadata MetadataProvider, lyrics LyricsProvider) (*Lookup
 // wrapped with lowercase context and preserve their cause, so callers can
 // branch with errors.Is. Errors never include the raw URL.
 func (s *LookupService) Lookup(ctx context.Context, rawURL string) (LookupResult, error) {
-	song, err := resolveMetadata(ctx, s.metadata, rawURL)
+	id, err := domain.ParseVideoURL(rawURL)
 	if err != nil {
 		return LookupResult{}, fmt.Errorf("lookup song: %w", err)
+	}
+
+	song, err := s.metadata.Song(ctx, id)
+	if err != nil {
+		return LookupResult{}, fmt.Errorf("lookup song: resolve metadata: %w", err)
 	}
 
 	lyrics, err := s.lyrics.Lyrics(ctx, song)

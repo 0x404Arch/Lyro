@@ -93,8 +93,6 @@ request satisfies `errors.Is(err, context.Canceled)`.
   exhaustion surfaces as `ErrRateLimited`; Lyro does not retry automatically.
 - Metadata lookup does not verify that a video is music, so a valid video URL
   returns whatever metadata YouTube reports.
-- `lyro <url>` resolves and prints metadata, but it does not retrieve lyrics or
-  launch a TUI yet.
 
 ## Genius Search API
 
@@ -134,9 +132,8 @@ ranking can be tested without a network or credential.
 
 - The query uses the title and `Song.Artist` only. The YouTube channel is never
   treated as the artist.
-- Non-content bracketed segments and separator-delimited trailing suffixes such
-  as `(Official Video)`, `[Official Audio]`, `(Lyrics)`, `(Visualizer)`, `(HD)`,
-  `(4K)` and `(M/V)` are removed conservatively. Bare trailing words are kept.
+- Common non-content suffixes such as `Official Video`, `Official Audio`,
+  `Lyrics`, `Visualizer`, `HD`, `4K` and `M/V` are removed conservatively.
 - Version wording such as `Live`, `Acoustic`, `Remix`, `Cover`, `Sped Up` and
   `Slowed` is preserved, as are `feat.`, `ft.` and `featuring` credits.
 - A blank title returns `ErrEmptyQuery` before any request.
@@ -190,9 +187,8 @@ token, request URL, search terms or response body.
 - Most YouTube metadata has no artist, so matching is often title-only. The
   matcher deliberately prefers ambiguity or no-match over a confident wrong
   choice.
-- Matching preserves Unicode but does not apply Unicode normalization or
-  transliteration; composed/decomposed and accented/unaccented variants may
-  score lower.
+- Matching normalizes Unicode but does not transliterate; accented and
+  unaccented variants may score lower.
 
 ## Lyrics providers
 

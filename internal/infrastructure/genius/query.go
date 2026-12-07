@@ -121,9 +121,6 @@ func removeNoiseBrackets(s string) string {
 
 		content := string(runes[i+1 : end])
 		if isNoiseSegment(content) {
-			// Keep adjacent words separated when a noise group sits between
-			// them, for example "Song[HD]Remix".
-			b.WriteByte(' ')
 			i = end
 			continue
 		}

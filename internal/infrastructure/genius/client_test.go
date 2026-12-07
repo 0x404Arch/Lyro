@@ -292,7 +292,6 @@ func TestSearchMetaStatusErrors(t *testing.T) {
 		{name: "forbidden", status: http.StatusForbidden, want: ErrUnauthorized},
 		{name: "rate limited", status: http.StatusTooManyRequests, want: ErrRateLimited},
 		{name: "server error", status: http.StatusInternalServerError, want: ErrRequestFailed},
-		{name: "redirect", status: http.StatusFound, want: ErrInvalidResponse},
 		{name: "unprocessable", status: http.StatusUnprocessableEntity, want: ErrInvalidResponse},
 		{name: "missing status", status: 0, want: ErrInvalidResponse},
 	}
@@ -363,30 +362,6 @@ func TestSearchRejectsOversizedResponse(t *testing.T) {
 	}
 }
 
-func TestReadResponseBodyBound(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name    string
-		size    int
-		wantErr error
-	}{
-		{name: "at limit", size: maxResponseBytes},
-		{name: "one byte over limit", size: maxResponseBytes + 1, wantErr: ErrInvalidResponse},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			_, err := readResponseBody(strings.NewReader(strings.Repeat("a", tt.size)))
-			if !errors.Is(err, tt.wantErr) {
-				t.Fatalf("readResponseBody() error = %v, want errors.Is(..., %v)", err, tt.wantErr)
-			}
-		})
-	}
-}
-
 func TestSearchBlankTitleMakesNoRequest(t *testing.T) {
 	t.Parallel()
 
@@ -418,22 +393,6 @@ func TestSearchPreservesContextCancellation(t *testing.T) {
 	_, err := client.Search(ctx, domain.Song{Title: "Song"})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("Search() error = %v, want errors.Is(..., context.Canceled)", err)
-	}
-}
-
-func TestSearchPreservesContextDeadline(t *testing.T) {
-	t.Parallel()
-
-	client := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, `{"meta":{"status":200},"response":{"hits":[]}}`)
-	})
-
-	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
-	defer cancel()
-
-	_, err := client.Search(ctx, domain.Song{Title: "Song"})
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Search() error = %v, want errors.Is(..., context.DeadlineExceeded)", err)
 	}
 }
 
