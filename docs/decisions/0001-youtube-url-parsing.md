@@ -68,8 +68,11 @@ does not verify that the video exists.
 - Ignore fragments.
 - Do not call `path.Clean`; reject traversal, duplicate slashes, and extra path
   segments.
+- Reject percent-encoded path segments; only literal supported paths are
+  accepted.
 - Preserve video ID case.
-- Do not include the full raw URL or query string in errors.
+- Do not include the full raw URL, query string, path, or video ID value in
+  errors.
 
 ### Errors
 
@@ -80,6 +83,12 @@ does not verify that the video exists.
 
 Callers branch with `errors.Is`; errors are wrapped with `%w` and lowercase
 context.
+
+Taxonomy: a host-only URL or an unrecognized path returns `ErrInvalidURL`. A
+recognized video path with no ID returns `ErrMissingVideoID`. An ID that is
+present but fails the predicate returns `ErrInvalidVideoID`. A short-link path
+such as `youtu.be/watch?v=ID` is treated as an invalid ID, not reinterpreted as
+a `/watch` path.
 
 ## Consequences
 

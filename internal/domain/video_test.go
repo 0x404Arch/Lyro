@@ -127,6 +127,31 @@ func TestParseVideoURL(t *testing.T) {
 			wantErr: ErrInvalidURL,
 		},
 		{
+			name:    "invalid port",
+			input:   "https://youtube.com:abc/watch?v=" + validVideoID,
+			wantErr: ErrInvalidURL,
+		},
+		{
+			name:    "opaque URL",
+			input:   "https:youtube.com/watch?v=" + validVideoID,
+			wantErr: ErrInvalidURL,
+		},
+		{
+			name:    "missing host",
+			input:   "https:/youtube.com/watch?v=" + validVideoID,
+			wantErr: ErrInvalidURL,
+		},
+		{
+			name:    "encoded path separator",
+			input:   "https://youtube.com/watch%2F?v=" + validVideoID,
+			wantErr: ErrInvalidURL,
+		},
+		{
+			name:    "encoded shorts path separator",
+			input:   "https://youtube.com/shorts%2F" + validVideoID,
+			wantErr: ErrInvalidURL,
+		},
+		{
 			name:    "scheme-less URL",
 			input:   "youtube.com/watch?v=" + validVideoID,
 			wantErr: ErrInvalidURL,
@@ -212,6 +237,11 @@ func TestParseVideoURL(t *testing.T) {
 			wantErr: ErrInvalidURL,
 		},
 		{
+			name:    "shorts with extra trailing slash",
+			input:   "https://youtube.com/shorts///",
+			wantErr: ErrInvalidURL,
+		},
+		{
 			name:    "shorts with extra segment",
 			input:   "https://youtube.com/shorts/" + validVideoID + "/extra",
 			wantErr: ErrInvalidURL,
@@ -286,6 +316,11 @@ func TestParseVideoURL(t *testing.T) {
 		{
 			name:    "shorts without video ID",
 			input:   "https://youtube.com/shorts/",
+			wantErr: ErrMissingVideoID,
+		},
+		{
+			name:    "shorts with empty segment",
+			input:   "https://youtube.com/shorts//",
 			wantErr: ErrMissingVideoID,
 		},
 		{
@@ -384,6 +419,30 @@ func TestParseVideoURLErrorDoesNotLeakQuery(t *testing.T) {
 	}
 }
 
+func TestParseVideoURLErrorDoesNotEchoVideoID(t *testing.T) {
+	t.Parallel()
+
+	_, err := ParseVideoURL("https://youtube.com/watch?v=%20SECRETVALUE")
+	if !errors.Is(err, ErrInvalidVideoID) {
+		t.Fatalf("error = %v, want ErrInvalidVideoID", err)
+	}
+	if strings.Contains(err.Error(), "SECRETVALUE") {
+		t.Fatalf("error echoes query-derived video ID: %q", err)
+	}
+}
+
+func TestParseVideoURLErrorDoesNotEchoPath(t *testing.T) {
+	t.Parallel()
+
+	_, err := ParseVideoURL("https://youtube.com/secret-path")
+	if !errors.Is(err, ErrInvalidURL) {
+		t.Fatalf("error = %v, want ErrInvalidURL", err)
+	}
+	if strings.Contains(err.Error(), "secret-path") {
+		t.Fatalf("error echoes path: %q", err)
+	}
+}
+
 func TestVideoIDString(t *testing.T) {
 	t.Parallel()
 
@@ -403,6 +462,10 @@ func FuzzParseVideoURL(f *testing.F) {
 		"https://youtube.com/watch?v=short",
 		"https://youtube.com.evil.tld/watch?v=" + validVideoID,
 		"https://youtube.com/watch?v=" + validVideoID + "&v=" + validVideoID,
+		"https://user:pass@youtube.com/watch?v=" + validVideoID,
+		"https://youtube.com:443/watch?v=" + validVideoID,
+		"https:youtube.com/watch?v=" + validVideoID,
+		"https://youtube.com/watch%2F?v=" + validVideoID,
 	}
 	for _, seed := range seeds {
 		f.Add(seed)
@@ -422,6 +485,9 @@ func FuzzParseVideoURL(f *testing.F) {
 				t.Fatalf("ParseVideoURL(%q) returned invalid ID %q", raw, id)
 			}
 			return
+		}
+		if id != "" {
+			t.Fatalf("ParseVideoURL(%q) returned ID %q alongside error %v", raw, id, err)
 		}
 
 		matches := 0

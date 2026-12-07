@@ -44,8 +44,7 @@ func (id VideoID) String() string {
 type hostKind uint8
 
 const (
-	hostUnknown hostKind = iota
-	hostYouTube
+	hostYouTube hostKind = iota
 	hostYouTubeMusic
 	hostYoutuBe
 )
@@ -82,6 +81,10 @@ func ParseVideoURL(raw string) (VideoID, error) {
 		return "", fmt.Errorf("parse youtube url: explicit ports are not allowed: %w", ErrInvalidURL)
 	}
 
+	if u.RawPath != "" {
+		return "", fmt.Errorf("parse youtube url: encoded paths are not supported: %w", ErrInvalidURL)
+	}
+
 	host := normalizeHost(u.Hostname())
 	kind, ok := hostKindFor(host)
 	if !ok {
@@ -94,13 +97,15 @@ func ParseVideoURL(raw string) (VideoID, error) {
 		id, err = idFromYouTubeURL(u, kind)
 	case hostYoutuBe:
 		id, err = idFromShortLink(u.Path)
+	default:
+		return "", fmt.Errorf("parse youtube url: unsupported host %q: %w", host, ErrUnsupportedHost)
 	}
 	if err != nil {
 		return "", err
 	}
 
 	if !isValidVideoID(id) {
-		return "", fmt.Errorf("parse youtube url: invalid video id %q: %w", id, ErrInvalidVideoID)
+		return "", fmt.Errorf("parse youtube url: %w", ErrInvalidVideoID)
 	}
 
 	return VideoID(id), nil
@@ -120,7 +125,7 @@ func hostKindFor(host string) (hostKind, bool) {
 	case "youtu.be":
 		return hostYoutuBe, true
 	default:
-		return hostUnknown, false
+		return 0, false
 	}
 }
 
@@ -131,7 +136,7 @@ func idFromYouTubeURL(u *url.URL, kind hostKind) (string, error) {
 		return idFromWatchQuery(u.RawQuery)
 	}
 	if kind == hostYouTubeMusic {
-		return "", fmt.Errorf("parse youtube url: unsupported path %q: %w", u.Path, ErrInvalidURL)
+		return "", fmt.Errorf("parse youtube url: unsupported path: %w", ErrInvalidURL)
 	}
 	return idFromShortsPath(path)
 }
@@ -163,7 +168,7 @@ func idFromShortsPath(path string) (string, error) {
 
 	const prefix = "/shorts/"
 	if !strings.HasPrefix(path, prefix) {
-		return "", fmt.Errorf("parse youtube url: unsupported path %q: %w", path, ErrInvalidURL)
+		return "", fmt.Errorf("parse youtube url: unsupported path: %w", ErrInvalidURL)
 	}
 
 	id := strings.TrimPrefix(path, prefix)
@@ -182,14 +187,8 @@ func idFromShortLink(path string) (string, error) {
 	if path == "" {
 		return "", fmt.Errorf("parse youtube url: missing video id: %w", ErrMissingVideoID)
 	}
-	if !strings.HasPrefix(path, "/") {
-		return "", fmt.Errorf("parse youtube url: unsupported path %q: %w", path, ErrInvalidURL)
-	}
 
 	id := strings.TrimPrefix(path, "/")
-	if id == "" {
-		return "", fmt.Errorf("parse youtube url: missing video id: %w", ErrMissingVideoID)
-	}
 	if strings.Contains(id, "/") {
 		return "", fmt.Errorf("parse youtube url: unsupported path: %w", ErrInvalidURL)
 	}
