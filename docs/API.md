@@ -1,98 +1,143 @@
 # API Integrations
 
-This document records the external APIs Lyro depends on, the fields Lyro reads,
-and the behaviour Lyro relies on. Phase 1 uses the YouTube Data API v3 for song
-metadata and the Genius API for song search and matching. Metadata resolution is
-wired to the CLI: `lyro <url>` prints the resolved song fields. Genius search is
-implemented but not wired to the CLI, and lyrics retrieval is not implemented
-yet; the `LyricsProvider` port is defined and documented below for completeness.
+This document records the external APIs and tools Lyro depends on, the fields
+Lyro reads, and the behaviour Lyro relies on. Phase 1 uses the external
+`yt-dlp` executable for song metadata and the Genius API for song search and
+matching. Metadata resolution is wired to the CLI: `lyro <url>` prints the
+resolved song fields. Genius search is implemented but not wired to the CLI, and
+lyrics retrieval is not implemented yet; the `LyricsProvider` port is defined and
+documented below for completeness.
 
 ## Credentials
 
 | Variable | Required by | Notes |
 | --- | --- | --- |
-| `YOUTUBE_API_KEY` | YouTube metadata provider | A YouTube Data API v3 key. Supplied by the caller, never hardcoded, never logged, never echoed in errors. |
 | `GENIUS_TOKEN` | Genius search client | A Genius client access token. Sent only in the `Authorization` header, never hardcoded, never logged, never echoed in errors, and never placed in the request URL. The client is not wired to the CLI yet. |
 
-The API key is part of the request query string, so the adapter never includes
-the request URL in an error message. Transport failures are unwrapped with
-`*url.Error` and only the underlying cause is reported.
+Lyro does not read `YOUTUBE_API_KEY` and does not use the YouTube Data API.
+YouTube metadata is extracted by an external executable and requires no
+credential or Google Cloud project.
 
-## YouTube Data API v3
+## YouTube metadata via yt-dlp
 
-### Endpoint
+### Runtime dependency
 
+`yt-dlp` is an external executable, not a Go module. It must be installed and
+available on `PATH`.
+
+```bash
+# macOS
+brew install yt-dlp
+
+# Linux (or use your distribution package)
+pipx install yt-dlp
+
+# Windows
+winget install yt-dlp
 ```
-GET https://youtube.googleapis.com/youtube/v3/videos
+
+Lyro requires a current release that supports `--dump-single-json`,
+`--ignore-config`, `--no-playlist` and `--no-warnings`. There is no pinned
+version. Keep `yt-dlp` current because YouTube extraction changes frequently;
+standalone and pip installs can update with `yt-dlp -U`, while package-manager
+installs should be updated through the package manager.
+
+### Invocation
+
+```text
+yt-dlp --ignore-config --no-playlist --no-warnings --dump-single-json --
+       https://www.youtube.com/watch?v=<video-id>
 ```
 
-| Parameter | Value |
+| Flag | Purpose |
 | --- | --- |
-| `part` | `snippet,contentDetails` |
-| `id` | the YouTube video ID extracted from the user's URL |
-| `key` | `YOUTUBE_API_KEY` |
+| `--ignore-config` | Prevent user or system configuration from injecting behaviour. |
+| `--no-playlist` | Resolve exactly one video even when the URL carries playlist data. |
+| `--no-warnings` | Keep stderr free of non-fatal warnings. |
+| `--dump-single-json` | Emit one JSON object and do not download media. |
+| `--` | Stop option parsing before the URL. |
 
-The adapter sends `Accept: application/json` and is implemented in
+The video ID comes from `domain.ParseVideoURL`, and the canonical watch URL is
+rebuilt with `net/url`. The original user URL, including playlist and tracking
+parameters, is never passed to the child process. The adapter is implemented in
 `internal/infrastructure/youtube`.
 
 ### Response fields used
 
-| API field | Domain field | Notes |
+| yt-dlp field | Domain field | Notes |
 | --- | --- | --- |
-| `items[0].id` | `Song.VideoID` | Must equal the requested ID, otherwise the response is rejected. |
-| `items[0].snippet.title` | `Song.Title` | Trimmed; must be non-blank. |
-| `items[0].snippet.channelTitle` | `Song.Channel` | Trimmed. Not treated as the artist. |
-| `items[0].contentDetails.duration` | `Song.Duration` | ISO 8601, for example `PT3M33S`. |
+| `id` | `Song.VideoID` | Must equal the requested ID, otherwise the response is rejected. |
+| `title` | `Song.Title` | Trimmed; must be non-blank. |
+| `channel` | `Song.Channel` | Trimmed; falls back to `uploader` when empty. Not treated as the artist. |
+| `duration` | `Song.Duration` | Number of seconds; must be present and non-negative. |
 | — | `Song.Artist` | Intentionally empty; not reliably available. |
 | — | `Song.Album` | Intentionally empty; not reliably available. |
 
 ### Duration format
 
-YouTube emits the ISO 8601 form `P[nD][T[nH][nM][nS]]`, for example `PT3M33S`,
-`PT1H2M10S`, `P1DT2H`, or `PT45S`. The parser accepts only uppercase `D`, `H`,
-`M` and `S` designators, requires them to be ordered and unique, and rejects
-weeks, years, months, fractional seconds, signs and values that overflow
-`time.Duration`. No third-party dependency is used.
+`yt-dlp` reports `duration` as a number of seconds, possibly fractional. The
+adapter rejects missing, `null`, negative, non-finite and overflowing values.
+Fractional seconds are truncated when converted to `time.Duration`. A live or
+upcoming stream with no duration is treated as invalid metadata rather than
+rendered as `0:00`.
 
 ### Error behaviour
 
 | Condition | Provider error | Notes |
 | --- | --- | --- |
-| `items` is empty | `domain.ErrSongNotFound` | The API returns an empty array rather than an error for nonexistent or inaccessible videos. |
-| HTTP 401 | `ErrUnauthorized` | The API key was rejected. |
-| HTTP 403 with `error.errors[].reason` = `quotaExceeded` or `rateLimitExceeded` | `ErrRateLimited` | Quota exhausted or requests throttled. |
-| HTTP 403 otherwise | `ErrUnauthorized` | Authorization failure. |
-| HTTP 429 | `ErrRateLimited` | Explicit throttling response. |
-| Any other non-2xx status, including 5xx | `ErrRequestFailed` | Provider-side failure. Response bodies are never echoed. |
-| Malformed JSON, wrong item count, mismatched ID, blank title, unparseable duration, or a body larger than 1 MiB | `ErrInvalidResponse` | The response cannot be trusted as one song. |
+| Empty video ID | `domain.ErrInvalidVideoID` | Fails before any process is started. |
+| `yt-dlp` is missing from `PATH`, or an explicit binary path does not exist | `ErrExecutableNotFound` | Wraps `exec.ErrNotFound` or `fs.ErrNotExist`. |
+| Non-zero exit, `WaitDelay` expiry, or another process failure | `ErrExtractionFailed` | Stderr is never echoed. |
+| Context canceled | `context.Canceled` | The child is killed and the context error is preserved. |
+| Deadline exceeded | `context.DeadlineExceeded` | Includes the provider's 30-second timeout. |
+| Invalid JSON, missing or mismatched ID, blank title, missing or invalid duration, or output larger than 8 MiB | `ErrInvalidResponse` | The output cannot be trusted as one song. |
 
 All errors wrap a sentinel with `%w` and lowercase context, so callers branch
 with `errors.Is`. Context cancellation and deadlines propagate: a cancelled
-request satisfies `errors.Is(err, context.Canceled)`.
+extraction satisfies `errors.Is(err, context.Canceled)`.
+
+`yt-dlp` has no stable machine-readable error channel. Lyro therefore does not
+map stderr text to `domain.ErrSongNotFound`; a video-unavailable, private or
+geo-blocked failure surfaces as `ErrExtractionFailed` instead. This avoids
+misclassifying network and access failures as a missing song.
 
 ### Request safeguards
 
-- The HTTP client uses a 10-second timeout when the caller supplies none.
-- The response body is bounded to 1 MiB; larger bodies are rejected instead of
-  buffered.
-- Response bodies are closed on every path.
-- The API key is never included in logs, errors, or returned values.
+- No shell is used. The executable and every argument are passed as separate
+  argv entries.
+- `--ignore-config` prevents user or system configuration from changing the
+  invocation.
+- The child receives a minimal environment: `PATH`, home and temporary
+  directories, locale, TLS certificate paths, Python UTF-8 settings and proxy
+  variables. Application secrets such as `GENIUS_TOKEN` are withheld.
+- Stdin is nil, so the child cannot read the terminal.
+- The provider applies a 30-second timeout and a 2-second `WaitDelay` for
+  inherited pipes.
+- Stdout is capped at 8 MiB and stderr at 64 KiB. Overflow is discarded rather
+  than blocking the child, and oversized stdout is reported as
+  `ErrInvalidResponse`.
+- Child stdout and stderr are never logged or echoed in errors.
 
 ### Limitations
 
-- The YouTube Data API does not reliably expose artist or album. Channel titles
-  are artist names in many cases but not all, so Lyro does not guess.
-- Titles and channel names are localized by YouTube according to request
-  metadata and region. Lyro sends no `hl`/`regionCode`, so the API default
-  applies, and titles may differ from what a user sees in their own locale.
+- `yt-dlp` is a rolling third-party dependency. Extraction can break when
+  YouTube changes, so users must keep it current.
+- Network access is still required; only the Google API credential and quota are
+  removed.
+- `yt-dlp` does not reliably identify the performing artist or album. Channel
+  titles are artist names in many cases but not all, so Lyro does not guess.
 - A playlist-only URL cannot be resolved to a single song; URL parsing rejects
-  it before any API call.
-- `contentDetails.duration` is the video duration, which can include intros,
+  it before any process is started.
+- The reported duration is the video duration, which can include intros,
   outros, or non-music video content.
-- The API key quota is shared across the project that owns the key. Quota
-  exhaustion surfaces as `ErrRateLimited`; Lyro does not retry automatically.
+- `yt-dlp` metadata can be localized by the extractor; Lyro does not request a
+  specific locale.
+- Process startup adds latency compared with a direct HTTP request. Lyro does
+  not retry automatically beyond yt-dlp's own retry behaviour.
+- Lyro reads metadata only and does not download media. Users are responsible
+  for complying with YouTube's and yt-dlp's terms.
 - Metadata lookup does not verify that a video is music, so a valid video URL
-  returns whatever metadata YouTube reports.
+  returns whatever metadata yt-dlp reports.
 
 ## Genius Search API
 
@@ -208,5 +253,7 @@ wrapping `domain.ErrLyricsNotFound` when no lyrics are available, and the
 lookup use case rejects blank lyrics text regardless of the returned error.
 
 See `docs/decisions/0002-lookup-and-youtube-metadata.md` for the lookup and
-metadata rationale, and `docs/decisions/0003-genius-search-and-matching.md` for
-the Genius search and matching decision.
+metadata rationale, `docs/decisions/0003-genius-search-and-matching.md` for the
+Genius search and matching decision, and
+`docs/decisions/0005-yt-dlp-metadata-extraction.md` for the decision to replace
+the YouTube Data API with `yt-dlp`.

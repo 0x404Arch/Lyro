@@ -1,13 +1,18 @@
 # ADR 0004: CLI Metadata Resolution
 
-- Status: Accepted
+- Status: Amended by ADR 0005 (credentials and composition)
 - Date: 2026-12-07
 - Deciders: Lyro project owner
+
+> ADR 0005 removes `YOUTUBE_API_KEY` and replaces the YouTube Data API adapter
+> with `yt-dlp`. The CLI contracts, output format and error mapping in this ADR
+> remain authoritative except where noted below.
 
 ## Context
 
 ADR 0001 defined URL validation and ADR 0002 defined the metadata and lookup
-ports, including the YouTube Data API v3 adapter. `LookupService` orders
+ports, including the YouTube metadata adapter (now `yt-dlp`; see ADR 0005).
+`LookupService` orders
 metadata resolution before lyrics retrieval, but no lyrics provider exists, so
 the end-to-end lookup use case cannot succeed yet.
 
@@ -58,8 +63,8 @@ type ResolverFactory func() (SongResolver, error)
 
 `Run` and `NewRootCommand` accept a `ResolverFactory`. The command validates
 Cobra arguments and the URL shape before calling the factory. This ordering is
-deliberate: an invalid URL remains exit code 2 even when `YOUTUBE_API_KEY` is
-missing. The factory is also what makes CLI tests network-free — a fake returns
+deliberate: an invalid URL remains exit code 2 even when `yt-dlp` is unavailable.
+The factory is also what makes CLI tests network-free — a fake returns
 a fake `SongResolver`.
 
 A nil factory, a factory error, or a factory that returns a nil resolver is a
@@ -69,14 +74,13 @@ runtime failure (exit 1), not a usage error.
 
 Infrastructure composition lives in `cmd/lyro/main.go`, not in `internal/cli`:
 
-1. Read `YOUTUBE_API_KEY` from the environment.
-2. Construct `youtube.NewMetadataProvider(key, nil)`.
-3. Construct `application.NewResolveService(provider)`.
-4. Pass the factory to `cli.Run`.
+1. Construct `youtube.NewMetadataProvider()`.
+2. Construct `application.NewResolveService(provider)`.
+3. Pass the factory to `cli.Run`.
 
-The provider is constructed lazily, only after URL validation. A missing or
-blank key returns an error that names `YOUTUBE_API_KEY`; the key value is never
-included. No dotenv dependency is introduced.
+The provider is constructed lazily, only after URL validation. No credential is
+read. A missing `yt-dlp` is reported at resolution time, so it cannot mask a URL
+or argument error. No dotenv dependency is introduced.
 
 ### Output contract
 
@@ -118,8 +122,8 @@ tracking parameters, titles and credentials are never logged.
   failures cannot mask usage errors.
 - `ResolveService` and `LookupService` share one URL-validation ordering, so
   future changes cannot make them diverge silently.
-- `Artist` and `Album` will usually be absent because the YouTube Data API does
-  not reliably expose them. Consumers must handle that.
+- `Artist` and `Album` will usually be absent because `yt-dlp` does not
+  reliably identify them. Consumers must handle that.
 - Wiring lyrics later adds a provider adapter and one factory dependency; the
   CLI contract and output format may then gain a lyrics view or TUI.
 
@@ -139,7 +143,7 @@ tracking parameters, titles and credentials are never logged.
   metadata output, optional fields, duration formatting, factory and resolver
   failures, `ErrSongNotFound`, cancellation, deadline, exit codes, factory-call
   ordering, context propagation, help text and log redaction.
-- `cmd/lyro/main_test.go` covers missing, blank and configured
-  `YOUTUBE_API_KEY` without network access.
+- `cmd/lyro/main_test.go` covers resolver construction without a YouTube API key
+  and with a legacy key present, without network access.
 - `go test ./...`, `go vet ./...`, `go build ./...` and `golangci-lint run`
   remain the quality gates.

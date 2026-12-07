@@ -7,7 +7,7 @@
 ## Context
 
 Phase 1 must eventually retrieve lyrics for a song identified by a YouTube or
-YouTube Music URL. The YouTube Data API does not reliably expose the performing
+YouTube Music URL. YouTube video metadata does not reliably expose the performing
 artist or album, so `domain.Song.Artist` and `domain.Song.Album` remain empty
 after metadata resolution. Before lyrics retrieval can be built, Lyro needs a
 deterministic way to search Genius by title and, when known, artist, and to

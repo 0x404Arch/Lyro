@@ -1,8 +1,12 @@
 # ADR 0002: Lookup Use Case and YouTube Metadata Provider
 
-- Status: Accepted
+- Status: Superseded in part by ADR 0005 (metadata transport)
 - Date: 2026-12-07
 - Deciders: Lyro project owner
+
+> ADR 0005 replaces the YouTube Data API adapter described here with the
+> external `yt-dlp` executable and removes `YOUTUBE_API_KEY`. The domain
+> models, ports and use-case ordering in this ADR remain authoritative.
 
 ## Context
 
