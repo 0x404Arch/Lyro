@@ -6,3 +6,6 @@
 
 # Build
 .build
+
+# Others
+.vscode
