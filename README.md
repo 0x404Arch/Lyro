@@ -59,6 +59,38 @@ Lyro follows a modular architecture inspired by Clean Architecture principles.
 
 ## Get Started
 
+Lyro currently resolves song metadata from a YouTube or YouTube Music URL.
+Lyrics lookup, the interactive TUI and playback are not implemented yet.
+
+### Requirements
+
+- Go 1.24 or newer.
+- A YouTube Data API v3 key with the YouTube Data API enabled.
+
+### Build and run
+
+```bash
+export YOUTUBE_API_KEY="your-api-key"
+go build ./cmd/lyro
+./lyro "https://music.youtube.com/watch?v=dQw4w9WgXcQ"
+```
+
+Example output:
+
+```text
+Title: Rick Astley - Never Gonna Give You Up (Official Video)
+Channel: Rick Astley
+Duration: 3:33
+Video ID: dQw4w9WgXcQ
+```
+
+`Artist:` and `Album:` lines appear only when a provider supplies those values;
+the YouTube Data API usually does not. Duration is printed as `m:ss`, or
+`h:mm:ss` for videos an hour or longer.
+
+Only metadata resolution is wired to the CLI in this milestone. Lyrics lookup,
+the interactive TUI and playback remain later work.
+
 ## Project Background
 
 Lyro is a continuation of an older personal project originally developed using Flutter.
