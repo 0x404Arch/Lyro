@@ -32,7 +32,7 @@ The project is developed in two phases:
 - TUI: Bubble Tea
 - Styling: Lip Gloss
 - Components: Bubbles
-- Metadata: YouTube Data API
+- Metadata: yt-dlp (external executable; no YouTube Data API key)
 - Lyrics: Genius and compliant lyrics providers
 - HTTP: net/http
 - Configuration: Viper
@@ -57,7 +57,8 @@ Follow Clean Architecture principles with pragmatic boundaries.
 
 ### Infrastructure
 - Implements external API integrations.
-- Handles HTTP requests, response mapping and API errors.
+- Handles HTTP requests or external process execution, response mapping and
+  API errors.
 - Must not contain presentation logic.
 
 ### CLI
@@ -107,7 +108,7 @@ Follow Clean Architecture principles with pragmatic boundaries.
 
 ## 7. API Integration
 
-- Use net/http.
+- Use net/http for HTTP providers such as Genius.
 - Configure request timeouts.
 - Handle non-2xx responses.
 - Validate API responses.
@@ -118,12 +119,30 @@ Follow Clean Architecture principles with pragmatic boundaries.
 - Do not bypass provider access restrictions.
 - Respect API terms and copyright restrictions.
 
+### External process integration
+
+YouTube metadata is extracted with the external `yt-dlp` executable. Do not
+reintroduce the YouTube Data API or require a Google API key.
+
+- Invoke executables with `os/exec` argument arrays; never use a shell or
+  string interpolation.
+- Pass `--ignore-config` to tools that auto-load user configuration, and pass a
+  minimal, scrubbed environment so application secrets are not inherited.
+- Respect context cancellation and set an execution timeout.
+- Bound captured stdout and stderr; never block the child on a full pipe.
+- Never include child-process stderr, URLs, or secrets in user-facing errors or
+  logs.
+- Treat `yt-dlp` as a rolling external dependency and document version and
+  installation requirements.
+
 ## 8. Testing
 
 - Write unit tests for domain and application logic.
 - Use table-driven tests where appropriate.
 - Mock external dependencies through interfaces.
 - Use httptest for HTTP client tests.
+- Use a fake command runner for external-process adapters; unit tests must not
+  require `yt-dlp` or network access.
 - Test invalid URLs and malformed responses.
 - Test API failures and context cancellation.
 - Test Bubble Tea state transitions.

@@ -9,8 +9,8 @@
     "type": "cli-application",
     "languages": ["Go"],
     "frameworks": ["Cobra"],
-    "libraries": ["Go Standard Library", "net/http"],
-    "description": "A Go-based terminal application that accepts a YouTube or YouTube Music URL, extracts video details, searches Genius for the matching song, retrieves lyrics through a permitted method, and prints them directly in the terminal. This is a Go remake of an older project originally developed using Flutter.",
+    "libraries": ["Go Standard Library", "net/http", "os/exec"],
+    "description": "A Go-based terminal application that accepts a YouTube or YouTube Music URL, extracts video details with yt-dlp, searches Genius for the matching song, retrieves lyrics through a permitted method, and prints them directly in the terminal. This is a Go remake of an older project originally developed using Flutter.",
     "currentScope": {
       "phase": 1,
       "features": [
@@ -53,9 +53,9 @@
       "codeStyle": "Idiomatic Go, simple interfaces, small cohesive packages",
       "errors": "Explicit error handling, contextual wrapping with fmt.Errorf and %w",
       "context": "Use context.Context for network operations and cancellation",
-      "http": "Use explicit timeouts, validate status codes, limit response bodies and close response bodies",
-      "configuration": "Read API credentials from environment variables; never hardcode secrets",
-      "testing": "Standard Go testing package, table-driven tests and httptest for HTTP integrations",
+      "http": "Use explicit timeouts, validate status codes, limit response bodies and close response bodies for HTTP integrations; use os/exec argv arrays and bounded output for external tools",
+      "configuration": "Read Genius credentials from environment variables; never hardcode secrets. yt-dlp requires no API key.",
+      "testing": "Standard Go testing package, table-driven tests, fake command runners for external tools, and httptest for HTTP integrations",
       "cli": "Use Cobra for command handling; stdout for results and stderr for errors",
       "architecture": "Keep provider-specific response models inside infrastructure adapters",
       "dependencies": "Prefer the Go standard library and avoid unnecessary dependencies",
@@ -73,11 +73,12 @@
     },
     "integrations": {
       "youtube": {
-        "purpose": "Resolve video metadata from the submitted URL",
+        "purpose": "Resolve video metadata from the submitted URL using the external yt-dlp executable",
         "requirements": [
           "Validate supported YouTube URL formats",
           "Extract video ID",
-          "Retrieve available metadata",
+          "Use yt-dlp; never request a YouTube Data API key",
+          "Enforce argv arrays, a scrubbed environment, timeouts and bounded output",
           "Handle missing or optional metadata"
         ]
       },
@@ -97,7 +98,8 @@
       "Do not assume Genius Search API returns complete lyrics.",
       "Verify external API capabilities against official documentation.",
       "Do not introduce a database or unnecessary abstractions.",
-      "Keep network operations out of CLI presentation code.",
+      "Do not require a YouTube Data API key; YouTube metadata comes from yt-dlp.",
+      "Keep network and subprocess operations out of CLI presentation code.",
       "Write tests for malformed URLs, provider failures and song matching.",
       "Never claim a build or test passed without actually running it.",
       "Read AGENTS.md and relevant docs before implementing changes."

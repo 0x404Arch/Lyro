@@ -16,9 +16,10 @@ Use the standard Go `testing` package by default. Add a third-party testing libr
 Prioritize tests in this order:
 1. Pure unit tests for URL parsing, normalization, and song matching.
 2. Application tests using fake provider implementations.
-3. HTTP adapter tests using `httptest.Server`.
-4. CLI command tests for argument validation and output behaviour.
-5. A small number of opt-in integration tests for live external APIs, if genuinely needed.
+3. External-process adapter tests using a fake command runner.
+4. HTTP adapter tests using `httptest.Server`.
+5. CLI command tests for argument validation and output behaviour.
+6. A small number of opt-in integration tests for live external APIs, if genuinely needed.
 
 ## Test Design
 
@@ -43,15 +44,20 @@ Prioritize tests in this order:
 - Extra query parameters.
 - Empty input.
 
-### Metadata Client
-- Successful metadata response.
-- Video not found.
-- Authentication or quota error.
-- Rate limit.
-- Non-2xx response.
+### Metadata Extraction (yt-dlp)
+- Successful extraction with a fake command runner.
+- Exact executable name and argument vector.
+- Channel fallback to `uploader`.
+- Empty video ID, with no process execution.
+- Missing executable (`exec.ErrNotFound` and `fs.ErrNotExist`).
+- Non-zero exit and `WaitDelay` expiry.
 - Invalid JSON.
-- Missing optional fields.
+- Missing, blank or mismatched video ID.
+- Missing title.
+- Missing, negative or overflowing duration.
+- Oversized output.
 - Timeout and context cancellation.
+- Errors never contain the video ID, URL, stdout or stderr.
 
 ### Genius Search and Matching
 - No result.
@@ -81,14 +87,18 @@ Prioritize tests in this order:
 
 ## HTTP Tests
 
-Use `httptest.NewServer` to simulate provider endpoints. Assert:
+Use `httptest.NewServer` to simulate HTTP provider endpoints. Assert:
 - HTTP method and path.
 - Required query parameters and headers.
 - Correct handling of status codes.
 - Response decoding and validation.
 - Request cancellation and timeout behaviour where practical.
 
-Never make ordinary unit tests call real YouTube or Genius endpoints.
+External-process adapters such as `yt-dlp` do not use `httptest`; inject a fake
+command runner instead.
+
+Never make ordinary unit tests call real YouTube, `yt-dlp`, or Genius endpoints.
+Use a fake command runner for external-process adapters.
 
 ## Commands
 

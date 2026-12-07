@@ -45,7 +45,7 @@ The project is being developed incrementally, with lyrics lookup as the initial 
 | Bubble Tea | Terminal UI framework |
 | Lip Gloss | Terminal styling |
 | Bubbles | Reusable TUI components |
-| YouTube Data API | Song metadata |
+| yt-dlp (external) | Song metadata |
 | Genius API | Song and lyrics discovery |
 
 ## Architecture
@@ -65,14 +65,34 @@ Lyrics lookup, the interactive TUI and playback are not implemented yet.
 ### Requirements
 
 - Go 1.24 or newer.
-- A YouTube Data API v3 key with the YouTube Data API enabled.
+- `yt-dlp` installed and available on `PATH`.
+
+Lyro does **not** use the YouTube Data API and does **not** require a Google API
+key. Install and keep `yt-dlp` current, because YouTube extraction changes
+frequently:
+
+```bash
+# macOS
+brew install yt-dlp
+
+# Linux (or use your distribution package)
+pipx install yt-dlp
+
+# Windows
+winget install yt-dlp
+```
 
 ### Build and run
 
 ```bash
-export YOUTUBE_API_KEY="your-api-key"
 go build ./cmd/lyro
 ./lyro "https://music.youtube.com/watch?v=dQw4w9WgXcQ"
+```
+
+Alternatively, build and run in one step with the repository script:
+
+```bash
+./scripts/run.sh "https://music.youtube.com/watch?v=dQw4w9WgXcQ"
 ```
 
 Example output:
@@ -85,8 +105,9 @@ Video ID: dQw4w9WgXcQ
 ```
 
 `Artist:` and `Album:` lines appear only when a provider supplies those values;
-the YouTube Data API usually does not. Duration is printed as `m:ss`, or
-`h:mm:ss` for videos an hour or longer.
+`yt-dlp` does not reliably identify the performing artist or album, so Lyro
+records the channel separately and does not guess. Duration is printed as
+`m:ss`, or `h:mm:ss` for videos an hour or longer.
 
 Only metadata resolution is wired to the CLI in this milestone. Lyrics lookup,
 the interactive TUI and playback remain later work.

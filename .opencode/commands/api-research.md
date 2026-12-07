@@ -40,10 +40,14 @@ For YouTube integration, investigate:
 
 - Supported YouTube URL formats.
 - Video ID extraction.
-- Metadata availability.
-- Song title and artist extraction.
-- Official API options and limitations.
-- Authentication and quota requirements.
+- Metadata availability through the external `yt-dlp` executable.
+- Song title, channel and duration extraction.
+- `yt-dlp` installation and version requirements.
+- Subprocess safety: argv arrays, `--ignore-config`, environment scrubbing,
+  timeouts and bounded output.
+
+Do not propose the YouTube Data API or a Google API key. Lyro deliberately avoids
+that dependency.
 
 For Genius integration, investigate:
 

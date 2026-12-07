@@ -7,11 +7,17 @@ description: Use when parsing YouTube or YouTube Music URLs, extracting video ID
 
 ## Purpose
 
-Convert a supported YouTube URL into a stable video identifier and retrieve the metadata needed to search for the corresponding song.
+Convert a supported YouTube URL into a stable video identifier and retrieve the
+metadata needed to search for the corresponding song.
 
 ## Scope
 
-Phase 1 uses YouTube as the source of the submitted video URL and metadata. It does not download or play audio.
+Phase 1 uses YouTube as the source of the submitted video URL and metadata. It
+does not download or play audio.
+
+YouTube metadata is extracted with the external `yt-dlp` executable. Lyro does
+**not** use the YouTube Data API and must never require a `YOUTUBE_API_KEY` or a
+Google Cloud project.
 
 ## URL Parsing
 
@@ -28,57 +34,93 @@ Phase 1 uses YouTube as the source of the submitted video URL and metadata. It d
 - Ignore unrelated tracking parameters.
 - Return a clear validation error rather than an empty ID.
 
-Keep URL parsing as a pure function with table-driven tests. Do not mix URL parsing with HTTP requests.
+Keep URL parsing as a pure function with table-driven tests. Do not mix URL
+parsing with process execution or metadata parsing.
 
-## Metadata Resolution
+## Metadata Resolution with yt-dlp
 
-- Use an official, permitted metadata source where possible.
-- Keep provider-specific HTTP and JSON handling in the infrastructure layer.
-- Map provider response fields into an internal song/video metadata model.
-- Treat fields such as artist, album, and duration as optional unless the provider reliably supplies them.
-- Do not assume the YouTube channel name is the artist name.
-- Preserve the original submitted URL for diagnostics or display when appropriate, but avoid logging sensitive query data unnecessarily.
+- Treat `yt-dlp` as an untrusted external process boundary.
+- Build a canonical watch URL from the already-validated video ID:
+  `https://www.youtube.com/watch?v=<id>`. Never pass the original user URL,
+  which may carry playlist or tracking parameters.
+- Invoke the executable with an argument array. Never use a shell or string
+  interpolation.
 
-## HTTP Reliability
+```text
+yt-dlp --ignore-config --no-playlist --no-warnings --dump-single-json --
+       https://www.youtube.com/watch?v=<id>
+```
 
-- Use request contexts and explicit timeouts.
-- Check HTTP status codes before decoding successful response bodies.
-- Limit response-body size.
-- Handle malformed JSON and missing expected fields.
-- Respect quotas, rate limits, and `Retry-After` when provided.
-- Do not retry invalid requests, authentication failures, or other permanent errors.
-- Avoid logging API keys or complete credential-bearing URLs.
+- Use `--ignore-config` so user or system configuration cannot inject
+  behaviour.
+- Use `--` before the URL.
+- Leave stdin nil so the child cannot read the terminal.
+- Pass a minimal environment that preserves `PATH`, home and temporary
+  directories, locale, TLS certificate paths and proxy variables, but withholds
+  application secrets such as `GENIUS_TOKEN`.
+- Apply a provider timeout (30 seconds) and a short `WaitDelay` for inherited
+  pipes.
+- Bound captured stdout and stderr. Discard overflow rather than blocking the
+  child; report oversized stdout as invalid metadata.
+- Never log or echo child stdout or stderr.
 
-## API and Policy Verification
+Map the JSON fields into the internal model:
 
-Before implementing or changing the metadata integration:
-1. Verify current official provider documentation.
-2. Confirm required API credentials and enabled API products.
-3. Confirm quota and rate-limit behaviour.
-4. Confirm which metadata fields are actually available.
-5. Record material limitations in `docs/API.md`.
+| yt-dlp field | Domain field | Rule |
+| --- | --- | --- |
+| `id` | `Song.VideoID` | Must equal the requested ID. |
+| `title` | `Song.Title` | Trimmed; must be non-blank. |
+| `channel` | `Song.Channel` | Trimmed; fall back to `uploader` when empty. |
+| `duration` | `Song.Duration` | Seconds; must be present and non-negative. |
+| `artist`, `album` | `Song.Artist`, `Song.Album` | Intentionally left empty. |
 
-Do not claim that a YouTube Music URL automatically provides artist or album metadata. The URL primarily identifies a video; metadata quality depends on the chosen provider.
+Do not assume the YouTube channel name is the artist name. Do not guess artist
+or album metadata.
+
+## Process Reliability
+
+- Use `exec.CommandContext` and respect context cancellation.
+- Classify context cancellation and deadlines explicitly. A killed child often
+  reports a signal error, not a context error.
+- Detect a missing executable through both `exec.ErrNotFound` and
+  `fs.ErrNotExist`.
+- Treat a non-zero exit or `WaitDelay` expiry as an extraction failure.
+- Treat malformed JSON, a missing or mismatched ID, a blank title and a missing
+  or invalid duration as invalid metadata.
+- Do not map stderr text to `domain.ErrSongNotFound`. `yt-dlp` has no stable
+  machine-readable error channel, and messages also cover geo-blocking and
+  access failures.
+- Do not retry permanent failures automatically.
+
+## Dependency and Policy
+
+`yt-dlp` is an external runtime dependency, not a Go module. Document that users
+must install it and keep it current because YouTube extraction changes
+frequently. Lyro reads metadata only; it does not download media or bypass
+access restrictions.
+
+- macOS: `brew install yt-dlp`
+- Linux: `pipx install yt-dlp` or the distribution package
+- Windows: `winget install yt-dlp`
+- Updates: `yt-dlp -U` for standalone/pip installs, or the package manager
 
 ## Testing
 
-Use table-driven unit tests for URL parsing, including:
-- Standard watch URL.
-- Music subdomain URL.
-- Short URL.
-- Missing ID.
-- Empty input.
-- Malformed URL.
-- Unsupported host.
-- Similar-looking malicious host.
-- Extra query parameters and fragments.
+Use a fake command runner. Never require `yt-dlp`, network access or real
+credentials in ordinary unit tests.
 
-Use `httptest.Server` for metadata client tests:
-- Successful response.
-- Non-2xx response.
+Cover:
+
+- Successful metadata extraction.
+- Exact executable name and argument vector.
+- Channel fallback to `uploader`.
+- Invalid or empty video ID, with no process execution.
+- Missing executable in both error shapes.
+- Non-zero exit and `WaitDelay` expiry.
+- Context cancellation and timeout.
 - Invalid JSON.
-- Missing video.
-- Timeout or cancellation.
-- Oversized response body.
-
-Do not require real API credentials in unit or CI tests.
+- Missing, blank or mismatched ID.
+- Missing title.
+- Missing, negative or overflowing duration.
+- Oversized output.
+- Errors never contain the video ID, URL, stdout or stderr.
