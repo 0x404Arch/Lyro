@@ -3,508 +3,460 @@ package youtube
 import (
 	"context"
 	"errors"
-	"io"
-	"net/http"
-	"net/http/httptest"
-	"net/url"
+	"io/fs"
+	"math"
+	"os/exec"
+	"reflect"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/0x404Arch/lyro/internal/domain"
 )
 
-const (
-	testAPIKey  = "test-api-key"
-	testVideoID = "dQw4w9WgXcQ"
-)
+const testVideoID = "dQw4w9WgXcQ"
 
-func newTestProvider(t *testing.T, server *httptest.Server) *MetadataProvider {
-	t.Helper()
+type fakeRunner struct {
+	stdout []byte
+	stderr []byte
+	err    error
+	calls  int
+	name   string
+	args   []string
+	ctx    context.Context
+}
 
-	provider, err := NewMetadataProvider(testAPIKey, server.Client())
-	if err != nil {
-		t.Fatalf("NewMetadataProvider() unexpected error: %v", err)
+func (f *fakeRunner) Run(ctx context.Context, name string, args ...string) ([]byte, []byte, error) {
+	f.calls++
+	f.ctx = ctx
+	f.name = name
+	f.args = append([]string(nil), args...)
+
+	return f.stdout, f.stderr, f.err
+}
+
+type cancellingRunner struct {
+	cancel context.CancelFunc
+	calls  int
+}
+
+func (r *cancellingRunner) Run(context.Context, string, ...string) ([]byte, []byte, error) {
+	r.calls++
+	r.cancel()
+
+	return nil, nil, errors.New("signal: killed")
+}
+
+type blockingRunner struct {
+	calls int
+}
+
+func (r *blockingRunner) Run(ctx context.Context, _ string, _ ...string) ([]byte, []byte, error) {
+	r.calls++
+	<-ctx.Done()
+
+	return nil, nil, errors.New("signal: killed")
+}
+
+func TestNewMetadataProviderDefaults(t *testing.T) {
+	t.Parallel()
+
+	provider := NewMetadataProvider()
+	if provider.binary != defaultBinary {
+		t.Errorf("binary = %q, want %q", provider.binary, defaultBinary)
 	}
-	provider.baseURL = server.URL
-
-	return provider
+	if provider.timeout != defaultTimeout {
+		t.Errorf("timeout = %v, want %v", provider.timeout, defaultTimeout)
+	}
+	if provider.runner == nil {
+		t.Error("runner = nil, want an exec runner")
+	}
 }
 
-func TestNewMetadataProvider(t *testing.T) {
+func TestNewMetadataProviderFallbacks(t *testing.T) {
 	t.Parallel()
 
-	t.Run("missing key", func(t *testing.T) {
-		t.Parallel()
-
-		provider, err := NewMetadataProvider("", nil)
-		if !errors.Is(err, ErrMissingAPIKey) {
-			t.Fatalf("NewMetadataProvider() error = %v, want errors.Is(..., ErrMissingAPIKey)", err)
-		}
-		if provider != nil {
-			t.Fatalf("NewMetadataProvider() provider = %+v, want nil", provider)
-		}
-	})
-
-	t.Run("whitespace key", func(t *testing.T) {
-		t.Parallel()
-
-		provider, err := NewMetadataProvider("  \t\n ", nil)
-		if !errors.Is(err, ErrMissingAPIKey) {
-			t.Fatalf("NewMetadataProvider() error = %v, want errors.Is(..., ErrMissingAPIKey)", err)
-		}
-		if provider != nil {
-			t.Fatalf("NewMetadataProvider() provider = %+v, want nil", provider)
-		}
-	})
-
-	t.Run("valid key with default client", func(t *testing.T) {
-		t.Parallel()
-
-		provider, err := NewMetadataProvider("  "+testAPIKey+"  ", nil)
-		if err != nil {
-			t.Fatalf("NewMetadataProvider() unexpected error: %v", err)
-		}
-		if provider.apiKey != testAPIKey {
-			t.Fatalf("apiKey = %q, want %q", provider.apiKey, testAPIKey)
-		}
-		if provider.baseURL != defaultBaseURL {
-			t.Fatalf("baseURL = %q, want %q", provider.baseURL, defaultBaseURL)
-		}
-		if provider.client == nil {
-			t.Fatalf("client = nil, want a default client")
-		}
-		if provider.client.Timeout != 10*time.Second {
-			t.Fatalf("client timeout = %v, want 10s", provider.client.Timeout)
-		}
-	})
-
-	t.Run("custom client preserved", func(t *testing.T) {
-		t.Parallel()
-
-		client := &http.Client{Timeout: time.Second}
-		provider, err := NewMetadataProvider(testAPIKey, client)
-		if err != nil {
-			t.Fatalf("NewMetadataProvider() unexpected error: %v", err)
-		}
-		if provider.client != client {
-			t.Fatalf("client = %p, want the supplied client %p", provider.client, client)
-		}
-	})
+	provider := newMetadataProvider("  ", 0, nil)
+	if provider.binary != defaultBinary {
+		t.Errorf("binary = %q, want %q", provider.binary, defaultBinary)
+	}
+	if provider.timeout != defaultTimeout {
+		t.Errorf("timeout = %v, want %v", provider.timeout, defaultTimeout)
+	}
+	if provider.runner == nil {
+		t.Error("runner = nil, want an exec runner")
+	}
 }
 
-func TestMetadataProviderSongSuccess(t *testing.T) {
+func TestSongSuccess(t *testing.T) {
 	t.Parallel()
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			t.Errorf("method = %s, want GET", r.Method)
-		}
-		if r.URL.Path != "/" {
-			t.Errorf("path = %q, want %q", r.URL.Path, "/")
-		}
+	runner := &fakeRunner{
+		stdout: []byte(`{
+			"id": "dQw4w9WgXcQ",
+			"title": "  Test Title  ",
+			"channel": "  Test Channel  ",
+			"duration": 213.7
+		}`),
+	}
+	provider := newMetadataProvider("yt-dlp", time.Second, runner)
 
-		query := r.URL.Query()
-		if got := query.Get("part"); got != "snippet,contentDetails" {
-			t.Errorf("part = %q, want %q", got, "snippet,contentDetails")
-		}
-		if got := query.Get("id"); got != testVideoID {
-			t.Errorf("id = %q, want %q", got, testVideoID)
-		}
-		if got := query.Get("key"); got != testAPIKey {
-			t.Errorf("key = %q, want %q", got, testAPIKey)
-		}
-		if got := r.Header.Get("Accept"); got != "application/json" {
-			t.Errorf("Accept = %q, want application/json", got)
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"items":[{"id":"`+testVideoID+`",`+
-			`"snippet":{"title":"Never Gonna Give You Up","channelTitle":"Rick Astley"},`+
-			`"contentDetails":{"duration":"PT3M33S"}}]}`)
-	}))
-	defer server.Close()
-
-	provider := newTestProvider(t, server)
-
-	got, err := provider.Song(context.Background(), domain.VideoID(testVideoID))
+	song, err := provider.Song(context.Background(), domain.VideoID(testVideoID))
 	if err != nil {
 		t.Fatalf("Song() unexpected error: %v", err)
 	}
 
 	want := domain.Song{
 		VideoID:  domain.VideoID(testVideoID),
-		Title:    "Never Gonna Give You Up",
-		Channel:  "Rick Astley",
-		Duration: 3*time.Minute + 33*time.Second,
+		Title:    "Test Title",
+		Channel:  "Test Channel",
+		Duration: 213*time.Second + 700*time.Millisecond,
 	}
-	if got != want {
-		t.Fatalf("Song() = %+v, want %+v", got, want)
+	if song != want {
+		t.Errorf("Song() = %+v, want %+v", song, want)
 	}
-	if got.Artist != "" || got.Album != "" {
-		t.Fatalf("Song() populated Artist/Album = %q/%q, want empty", got.Artist, got.Album)
+	if runner.calls != 1 {
+		t.Fatalf("runner calls = %d, want 1", runner.calls)
+	}
+	if runner.name != "yt-dlp" {
+		t.Errorf("runner name = %q, want yt-dlp", runner.name)
+	}
+
+	wantArgs := []string{
+		"--ignore-config",
+		"--no-playlist",
+		"--no-warnings",
+		"--dump-single-json",
+		"--",
+		"https://www.youtube.com/watch?v=" + testVideoID,
+	}
+	if !reflect.DeepEqual(runner.args, wantArgs) {
+		t.Errorf("runner args = %q, want %q", runner.args, wantArgs)
+	}
+
+	if _, ok := runner.ctx.Deadline(); !ok {
+		t.Error("runner received a context without a deadline")
 	}
 }
 
-func TestMetadataProviderSongTrimsTextFields(t *testing.T) {
+func TestSongChannelFallsBackToUploader(t *testing.T) {
 	t.Parallel()
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"items":[{"id":"`+testVideoID+`",`+
-			`"snippet":{"title":"  Spaced Title  ","channelTitle":"  Spaced Channel  "},`+
-			`"contentDetails":{"duration":"PT45S"}}]}`)
-	}))
-	defer server.Close()
+	runner := &fakeRunner{
+		stdout: []byte(`{
+			"id": "dQw4w9WgXcQ",
+			"title": "Test Title",
+			"uploader": "  Uploader Name  ",
+			"duration": 1
+		}`),
+	}
+	provider := newMetadataProvider("yt-dlp", time.Second, runner)
 
-	provider := newTestProvider(t, server)
-
-	got, err := provider.Song(context.Background(), domain.VideoID(testVideoID))
+	song, err := provider.Song(context.Background(), domain.VideoID(testVideoID))
 	if err != nil {
 		t.Fatalf("Song() unexpected error: %v", err)
 	}
-	if got.Title != "Spaced Title" {
-		t.Fatalf("Title = %q, want %q", got.Title, "Spaced Title")
-	}
-	if got.Channel != "Spaced Channel" {
-		t.Fatalf("Channel = %q, want %q", got.Channel, "Spaced Channel")
+	if song.Channel != "Uploader Name" {
+		t.Errorf("Channel = %q, want Uploader Name", song.Channel)
 	}
 }
 
-func TestMetadataProviderSongEmptyID(t *testing.T) {
+func TestSongEmptyIDDoesNotExecute(t *testing.T) {
 	t.Parallel()
 
-	var called atomic.Bool
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		called.Store(true)
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer server.Close()
+	runner := &fakeRunner{}
+	provider := newMetadataProvider("yt-dlp", time.Second, runner)
 
-	provider := newTestProvider(t, server)
-
-	_, err := provider.Song(context.Background(), "")
+	song, err := provider.Song(context.Background(), "")
 	if !errors.Is(err, domain.ErrInvalidVideoID) {
 		t.Fatalf("Song() error = %v, want errors.Is(..., domain.ErrInvalidVideoID)", err)
 	}
-	if called.Load() {
-		t.Fatalf("Song() performed a network request for an empty video ID")
+	if song != (domain.Song{}) {
+		t.Errorf("Song() = %+v on error, want zero value", song)
+	}
+	if runner.calls != 0 {
+		t.Errorf("runner calls = %d, want 0", runner.calls)
 	}
 }
 
-func TestMetadataProviderSongResponseErrors(t *testing.T) {
+func TestSongDecodeErrors(t *testing.T) {
 	t.Parallel()
 
-	validItem := `{"id":"` + testVideoID + `",` +
-		`"snippet":{"title":"Title","channelTitle":"Channel"},` +
-		`"contentDetails":{"duration":"PT45S"}}`
-
 	tests := []struct {
-		name   string
-		status int
-		body   string
+		name string
+		body string
 	}{
-		{
-			name:   "video not found",
-			status: http.StatusOK,
-			body:   `{"items":[]}`,
-		},
-		{
-			name:   "empty body",
-			status: http.StatusOK,
-			body:   "",
-		},
-		{
-			name:   "malformed json",
-			status: http.StatusOK,
-			body:   `{"items":[`,
-		},
-		{
-			name:   "null items",
-			status: http.StatusOK,
-			body:   `{"items":null}`,
-		},
-		{
-			name:   "multiple items",
-			status: http.StatusOK,
-			body:   `{"items":[` + validItem + `,` + validItem + `]}`,
-		},
-		{
-			name:   "wrong video id",
-			status: http.StatusOK,
-			body: `{"items":[{"id":"aaaaaaaaaaa",` +
-				`"snippet":{"title":"Title","channelTitle":"Channel"},` +
-				`"contentDetails":{"duration":"PT45S"}}]}`,
-		},
-		{
-			name:   "empty video id in response",
-			status: http.StatusOK,
-			body: `{"items":[{"id":"",` +
-				`"snippet":{"title":"Title","channelTitle":"Channel"},` +
-				`"contentDetails":{"duration":"PT45S"}}]}`,
-		},
-		{
-			name:   "missing title",
-			status: http.StatusOK,
-			body: `{"items":[{"id":"` + testVideoID + `",` +
-				`"snippet":{"channelTitle":"Channel"},` +
-				`"contentDetails":{"duration":"PT45S"}}]}`,
-		},
-		{
-			name:   "blank title",
-			status: http.StatusOK,
-			body: `{"items":[{"id":"` + testVideoID + `",` +
-				`"snippet":{"title":"   ","channelTitle":"Channel"},` +
-				`"contentDetails":{"duration":"PT45S"}}]}`,
-		},
-		{
-			name:   "missing duration",
-			status: http.StatusOK,
-			body: `{"items":[{"id":"` + testVideoID + `",` +
-				`"snippet":{"title":"Title","channelTitle":"Channel"}}]}`,
-		},
-		{
-			name:   "invalid duration",
-			status: http.StatusOK,
-			body: `{"items":[{"id":"` + testVideoID + `",` +
-				`"snippet":{"title":"Title","channelTitle":"Channel"},` +
-				`"contentDetails":{"duration":"3M33S"}}]}`,
-		},
-		{
-			name:   "response too large",
-			status: http.StatusOK,
-			body:   strings.Repeat("a", maxResponseBytes+10),
-		},
-		{
-			name:   "internal server error",
-			status: http.StatusInternalServerError,
-			body:   `{"error":{"message":"boom"}}`,
-		},
-		{
-			name:   "bad gateway",
-			status: http.StatusBadGateway,
-			body:   "",
-		},
-		{
-			name:   "too many requests",
-			status: http.StatusTooManyRequests,
-			body:   `{"error":{"message":"slow down"}}`,
-		},
-		{
-			name:   "quota exceeded",
-			status: http.StatusForbidden,
-			body:   `{"error":{"errors":[{"reason":"quotaExceeded"}]}}`,
-		},
-		{
-			name:   "rate limit exceeded",
-			status: http.StatusForbidden,
-			body:   `{"error":{"errors":[{"reason":"rateLimitExceeded"}]}}`,
-		},
-		{
-			name:   "forbidden with unrelated reason",
-			status: http.StatusForbidden,
-			body:   `{"error":{"errors":[{"reason":"forbidden"}]}}`,
-		},
-		{
-			name:   "forbidden with malformed body",
-			status: http.StatusForbidden,
-			body:   `not json`,
-		},
-		{
-			name:   "unauthorized",
-			status: http.StatusUnauthorized,
-			body:   `{"error":{"message":"bad key"}}`,
-		},
-	}
-
-	wantErr := map[string]error{
-		"video not found":                 domain.ErrSongNotFound,
-		"empty body":                      ErrInvalidResponse,
-		"malformed json":                  ErrInvalidResponse,
-		"null items":                      domain.ErrSongNotFound,
-		"multiple items":                  ErrInvalidResponse,
-		"wrong video id":                  ErrInvalidResponse,
-		"empty video id in response":      ErrInvalidResponse,
-		"missing title":                   ErrInvalidResponse,
-		"blank title":                     ErrInvalidResponse,
-		"missing duration":                ErrInvalidResponse,
-		"invalid duration":                ErrInvalidResponse,
-		"response too large":              ErrInvalidResponse,
-		"internal server error":           ErrRequestFailed,
-		"bad gateway":                     ErrRequestFailed,
-		"too many requests":               ErrRateLimited,
-		"quota exceeded":                  ErrRateLimited,
-		"rate limit exceeded":             ErrRateLimited,
-		"forbidden with unrelated reason": ErrUnauthorized,
-		"forbidden with malformed body":   ErrUnauthorized,
-		"unauthorized":                    ErrUnauthorized,
+		{name: "invalid json", body: `{`},
+		{name: "missing id", body: `{"title":"Test","duration":1}`},
+		{name: "mismatched id", body: `{"id":"other","title":"Test","duration":1}`},
+		{name: "blank title", body: `{"id":"dQw4w9WgXcQ","title":"   ","duration":1}`},
+		{name: "missing duration", body: `{"id":"dQw4w9WgXcQ","title":"Test"}`},
+		{name: "null duration", body: `{"id":"dQw4w9WgXcQ","title":"Test","duration":null}`},
+		{name: "negative duration", body: `{"id":"dQw4w9WgXcQ","title":"Test","duration":-1}`},
+		{name: "overflowing duration", body: `{"id":"dQw4w9WgXcQ","title":"Test","duration":1e30}`},
+		{name: "string duration", body: `{"id":"dQw4w9WgXcQ","title":"Test","duration":"213"}`},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(tt.status)
-				_, _ = io.WriteString(w, tt.body)
-			}))
-			defer server.Close()
-
-			provider := newTestProvider(t, server)
+			runner := &fakeRunner{stdout: []byte(tt.body)}
+			provider := newMetadataProvider("yt-dlp", time.Second, runner)
 
 			song, err := provider.Song(context.Background(), domain.VideoID(testVideoID))
-			if !errors.Is(err, wantErr[tt.name]) {
-				t.Fatalf("Song() error = %v, want errors.Is(..., %v)", err, wantErr[tt.name])
+			if !errors.Is(err, ErrInvalidResponse) {
+				t.Fatalf("Song() error = %v, want errors.Is(..., ErrInvalidResponse)", err)
 			}
 			if song != (domain.Song{}) {
-				t.Fatalf("Song() = %+v on error, want zero value", song)
-			}
-			if strings.Contains(err.Error(), testAPIKey) {
-				t.Fatalf("error leaks the API key: %q", err)
-			}
-			if strings.Contains(err.Error(), testVideoID) {
-				t.Fatalf("error leaks the request URL video ID: %q", err)
+				t.Errorf("Song() = %+v on error, want zero value", song)
 			}
 		})
 	}
 }
 
-func TestMetadataProviderSongContextCancellation(t *testing.T) {
+func TestSongProcessErrors(t *testing.T) {
 	t.Parallel()
 
-	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		<-r.Context().Done()
-	}))
-	defer server.Close()
+	tests := []struct {
+		name string
+		err  error
+		want error
+	}{
+		{
+			name: "missing executable",
+			err:  &exec.Error{Name: "yt-dlp", Err: exec.ErrNotFound},
+			want: ErrExecutableNotFound,
+		},
+		{
+			name: "missing executable path",
+			err:  &fs.PathError{Op: "fork/exec", Path: "/missing/yt-dlp", Err: fs.ErrNotExist},
+			want: ErrExecutableNotFound,
+		},
+		{
+			name: "non-zero exit",
+			err:  errors.New("exit status 1"),
+			want: ErrExtractionFailed,
+		},
+		{
+			name: "wait delay expired",
+			err:  errors.New("exec: WaitDelay expired before I/O complete"),
+			want: ErrExtractionFailed,
+		},
+	}
 
-	provider := newTestProvider(t, server)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			runner := &fakeRunner{
+				stdout: []byte(`{"id":"dQw4w9WgXcQ","title":"Test","duration":1}`),
+				err:    tt.err,
+			}
+			provider := newMetadataProvider("yt-dlp", time.Second, runner)
+
+			song, err := provider.Song(context.Background(), domain.VideoID(testVideoID))
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("Song() error = %v, want errors.Is(..., %v)", err, tt.want)
+			}
+			if song != (domain.Song{}) {
+				t.Errorf("Song() = %+v on error, want zero value", song)
+			}
+		})
+	}
+}
+
+func TestSongContextCancellation(t *testing.T) {
+	t.Parallel()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
+	defer cancel()
 
-	_, err := provider.Song(ctx, domain.VideoID(testVideoID))
+	runner := &cancellingRunner{cancel: cancel}
+	provider := newMetadataProvider("yt-dlp", time.Second, runner)
+
+	song, err := provider.Song(ctx, domain.VideoID(testVideoID))
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("Song() error = %v, want errors.Is(..., context.Canceled)", err)
 	}
+	if song != (domain.Song{}) {
+		t.Errorf("Song() = %+v on error, want zero value", song)
+	}
+	if runner.calls != 1 {
+		t.Errorf("runner calls = %d, want 1", runner.calls)
+	}
 }
 
-func TestMetadataProviderSongTransportError(t *testing.T) {
+func TestSongTimeout(t *testing.T) {
 	t.Parallel()
 
-	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	provider := newTestProvider(t, server)
-	server.Close()
+	runner := &blockingRunner{}
+	provider := newMetadataProvider("yt-dlp", 10*time.Millisecond, runner)
+
+	song, err := provider.Song(context.Background(), domain.VideoID(testVideoID))
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Song() error = %v, want errors.Is(..., context.DeadlineExceeded)", err)
+	}
+	if song != (domain.Song{}) {
+		t.Errorf("Song() = %+v on error, want zero value", song)
+	}
+	if runner.calls != 1 {
+		t.Errorf("runner calls = %d, want 1", runner.calls)
+	}
+}
+
+func TestSongRejectsOversizedOutput(t *testing.T) {
+	t.Parallel()
+
+	runner := &fakeRunner{stdout: make([]byte, maxOutputBytes+1)}
+	provider := newMetadataProvider("yt-dlp", time.Second, runner)
+
+	song, err := provider.Song(context.Background(), domain.VideoID(testVideoID))
+	if !errors.Is(err, ErrInvalidResponse) {
+		t.Fatalf("Song() error = %v, want errors.Is(..., ErrInvalidResponse)", err)
+	}
+	if song != (domain.Song{}) {
+		t.Errorf("Song() = %+v on error, want zero value", song)
+	}
+}
+
+func TestSongErrorsDoNotLeakStderrOrVideoID(t *testing.T) {
+	t.Parallel()
+
+	const secret = "super-secret-token"
+
+	runner := &fakeRunner{
+		stderr: []byte("https://youtube.com/watch?v=" + testVideoID + "&token=" + secret),
+		err:    errors.New("exit status 1"),
+	}
+	provider := newMetadataProvider("yt-dlp", time.Second, runner)
 
 	_, err := provider.Song(context.Background(), domain.VideoID(testVideoID))
-	if !errors.Is(err, ErrRequestFailed) {
-		t.Fatalf("Song() error = %v, want errors.Is(..., ErrRequestFailed)", err)
+	if err == nil {
+		t.Fatal("Song() error = nil, want error")
 	}
-	if strings.Contains(err.Error(), testAPIKey) {
-		t.Fatalf("error leaks the API key: %q", err)
-	}
-	if strings.Contains(err.Error(), testVideoID) {
-		t.Fatalf("error leaks the request URL video ID: %q", err)
+	for _, forbidden := range []string{secret, testVideoID, "youtube.com", "token="} {
+		if strings.Contains(err.Error(), forbidden) {
+			t.Errorf("error leaks %q: %q", forbidden, err)
+		}
 	}
 }
 
-func TestTransportErrorStripsRequestURL(t *testing.T) {
+func TestParseDuration(t *testing.T) {
 	t.Parallel()
 
-	t.Run("url error", func(t *testing.T) {
-		t.Parallel()
-
-		err := transportError(&url.Error{
-			Op:  "Get",
-			URL: "https://youtube.googleapis.com/youtube/v3/videos?key=" + testAPIKey,
-			Err: context.Canceled,
-		})
-
-		if !errors.Is(err, ErrRequestFailed) {
-			t.Fatalf("transportError() = %v, want errors.Is(..., ErrRequestFailed)", err)
-		}
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("transportError() = %v, want errors.Is(..., context.Canceled)", err)
-		}
-		if strings.Contains(err.Error(), testAPIKey) {
-			t.Fatalf("transportError() leaks the API key: %q", err)
-		}
-	})
-
-	t.Run("plain error", func(t *testing.T) {
-		t.Parallel()
-
-		inner := errors.New("dial failed")
-		err := transportError(inner)
-
-		if !errors.Is(err, ErrRequestFailed) {
-			t.Fatalf("transportError() = %v, want errors.Is(..., ErrRequestFailed)", err)
-		}
-		if !errors.Is(err, inner) {
-			t.Fatalf("transportError() = %v, want errors.Is(..., %v)", err, inner)
-		}
-	})
-}
-
-func TestParseISODuration(t *testing.T) {
-	t.Parallel()
+	zero := 0.0
+	fractional := 213.7
+	negative := -1.0
+	overflow := 1e30
+	nan := math.NaN()
+	inf := math.Inf(1)
 
 	tests := []struct {
 		name    string
-		input   string
+		seconds *float64
 		want    time.Duration
 		wantErr bool
 	}{
-		{name: "seconds only", input: "PT45S", want: 45 * time.Second},
-		{name: "minutes and seconds", input: "PT3M33S", want: 3*time.Minute + 33*time.Second},
-		{name: "hours minutes seconds", input: "PT1H2M10S", want: time.Hour + 2*time.Minute + 10*time.Second},
-		{name: "days and hours", input: "P1DT2H", want: 26 * time.Hour},
-		{name: "days only", input: "P2D", want: 48 * time.Hour},
-		{name: "hours only", input: "PT1H", want: time.Hour},
-		{name: "zero seconds", input: "PT0S", want: 0},
-		{name: "zero days", input: "P0D", want: 0},
-
-		{name: "empty", input: "", wantErr: true},
-		{name: "missing P", input: "T1H", wantErr: true},
-		{name: "only P", input: "P", wantErr: true},
-		{name: "trailing T", input: "PT", wantErr: true},
-		{name: "time without T", input: "P1D2H", wantErr: true},
-		{name: "day after T", input: "PT1D", wantErr: true},
-		{name: "hour before T", input: "P1H", wantErr: true},
-		{name: "duplicate hours", input: "PT1H1H", wantErr: true},
-		{name: "out of order", input: "PT1S1M", wantErr: true},
-		{name: "missing number", input: "PTM", wantErr: true},
-		{name: "missing designator", input: "PT1", wantErr: true},
-		{name: "fractional seconds", input: "PT1.5S", wantErr: true},
-		{name: "weeks", input: "P1W", wantErr: true},
-		{name: "years", input: "P1Y", wantErr: true},
-		{name: "negative", input: "-P1D", wantErr: true},
-		{name: "negative component", input: "P-1D", wantErr: true},
-		{name: "lowercase designator", input: "PT1h", wantErr: true},
-		{name: "trailing junk", input: "PT1Hx", wantErr: true},
-		{name: "duplicate T", input: "PT1HT2H", wantErr: true},
-		{name: "seconds overflow", input: "PT9223372037S", wantErr: true},
-		{name: "days overflow", input: "P106752D", wantErr: true},
-		{name: "accumulated overflow", input: "P106751991167300DT2562047788015215H", wantErr: true},
-		{name: "component overflow", input: "P99999999999999999999D", wantErr: true},
+		{name: "nil", seconds: nil, wantErr: true},
+		{name: "zero", seconds: &zero, want: 0},
+		{name: "fractional", seconds: &fractional, want: 213*time.Second + 700*time.Millisecond},
+		{name: "negative", seconds: &negative, wantErr: true},
+		{name: "overflow", seconds: &overflow, wantErr: true},
+		{name: "nan", seconds: &nan, wantErr: true},
+		{name: "infinite", seconds: &inf, wantErr: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			got, err := parseISODuration(tt.input)
+			got, err := parseDuration(tt.seconds)
 			if tt.wantErr {
 				if err == nil {
-					t.Fatalf("parseISODuration(%q) = %v, want error", tt.input, got)
+					t.Fatalf("parseDuration() error = nil, want error")
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("parseISODuration(%q) unexpected error: %v", tt.input, err)
+				t.Fatalf("parseDuration() unexpected error: %v", err)
 			}
 			if got != tt.want {
-				t.Fatalf("parseISODuration(%q) = %v, want %v", tt.input, got, tt.want)
+				t.Errorf("parseDuration() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestExtractionArgsAreDeterministic(t *testing.T) {
+	t.Parallel()
+
+	got := extractionArgs(domain.VideoID(testVideoID))
+	want := []string{
+		"--ignore-config",
+		"--no-playlist",
+		"--no-warnings",
+		"--dump-single-json",
+		"--",
+		"https://www.youtube.com/watch?v=" + testVideoID,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("extractionArgs() = %q, want %q", got, want)
+	}
+}
+
+func TestFilterEnv(t *testing.T) {
+	t.Parallel()
+
+	environ := []string{
+		"PATH=/usr/bin",
+		"HOME=/home/user",
+		"GENIUS_TOKEN=secret",
+		"HTTPS_PROXY=http://proxy:8080",
+		"https_proxy=http://proxy:8080",
+		"LC_ALL=en_US.UTF-8",
+		"RANDOM_SECRET=value",
+		"NO_EQUALS",
+	}
+
+	got := filterEnv(environ)
+	want := []string{
+		"PATH=/usr/bin",
+		"HOME=/home/user",
+		"HTTPS_PROXY=http://proxy:8080",
+		"https_proxy=http://proxy:8080",
+		"LC_ALL=en_US.UTF-8",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("filterEnv() = %q, want %q", got, want)
+	}
+}
+
+func TestBoundedBufferDiscardsOverflow(t *testing.T) {
+	t.Parallel()
+
+	var buffer boundedBuffer
+	buffer.limit = 4
+
+	n, err := buffer.Write([]byte("abcdef"))
+	if err != nil {
+		t.Fatalf("Write() unexpected error: %v", err)
+	}
+	if n != 6 {
+		t.Errorf("Write() n = %d, want 6", n)
+	}
+	if got := string(buffer.Bytes()); got != "abcd" {
+		t.Errorf("Bytes() = %q, want abcd", got)
+	}
+
+	n, err = buffer.Write([]byte("gh"))
+	if err != nil {
+		t.Fatalf("Write() unexpected error: %v", err)
+	}
+	if n != 2 {
+		t.Errorf("Write() n = %d, want 2", n)
+	}
+	if got := string(buffer.Bytes()); got != "abcd" {
+		t.Errorf("Bytes() = %q after overflow, want abcd", got)
 	}
 }

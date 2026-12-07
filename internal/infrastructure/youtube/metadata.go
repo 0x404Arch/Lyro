@@ -1,16 +1,22 @@
-// Package youtube implements Lyro's YouTube Data API v3 metadata provider.
+// Package youtube implements Lyro's YouTube metadata provider using the
+// external yt-dlp executable.
+//
+// Lyro deliberately does not use the YouTube Data API. No Google API key or
+// project quota is required. yt-dlp must be installed by the user and available
+// on PATH; it is treated as an untrusted external process boundary.
 package youtube
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"io/fs"
 	"math"
-	"net/http"
 	"net/url"
-	"strconv"
+	"os"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -19,375 +25,333 @@ import (
 )
 
 const (
-	// defaultBaseURL is the YouTube Data API v3 videos resource endpoint.
-	defaultBaseURL = "https://youtube.googleapis.com/youtube/v3/videos"
+	// defaultBinary is the executable looked up on PATH unless overridden by
+	// the internal test constructor.
+	defaultBinary = "yt-dlp"
 
-	// defaultTimeout bounds a single metadata request when the caller does not
-	// supply an HTTP client.
-	defaultTimeout = 10 * time.Second
+	// defaultTimeout bounds one yt-dlp extraction when the caller supplies a
+	// context without an earlier deadline.
+	defaultTimeout = 30 * time.Second
 
-	// maxResponseBytes bounds how many response body bytes are read.
-	maxResponseBytes = 1 << 20 // 1 MiB
+	// waitDelay bounds how long Wait waits for inherited I/O pipes after the
+	// process exits or is killed.
+	waitDelay = 2 * time.Second
 
-	// requestedParts is the set of resource parts the provider needs.
-	requestedParts = "snippet,contentDetails"
+	// maxOutputBytes bounds the JSON captured from stdout. One extra byte is
+	// captured so an oversized payload is detectable without buffering it all.
+	maxOutputBytes = 8 << 20 // 8 MiB
+
+	// maxErrorBytes bounds captured stderr. Stderr is never shown to users.
+	maxErrorBytes = 64 << 10 // 64 KiB
 )
 
 var (
-	// ErrMissingAPIKey indicates that no YouTube Data API key was configured.
-	ErrMissingAPIKey = errors.New("missing youtube api key")
+	// ErrExecutableNotFound indicates that the yt-dlp executable could not be
+	// found or started.
+	ErrExecutableNotFound = errors.New("yt-dlp executable not found")
 
-	// ErrRequestFailed indicates that the request could not be completed,
-	// including transport failures and provider-side server errors.
-	ErrRequestFailed = errors.New("youtube request failed")
+	// ErrExtractionFailed indicates that yt-dlp started but did not complete
+	// successfully. The child's stderr is never included in the error.
+	ErrExtractionFailed = errors.New("yt-dlp extraction failed")
 
-	// ErrRateLimited indicates that the request was rejected because of API
-	// quota or rate limiting.
-	ErrRateLimited = errors.New("youtube rate limited")
-
-	// ErrUnauthorized indicates that the API key was rejected.
-	ErrUnauthorized = errors.New("youtube unauthorized")
-
-	// ErrInvalidResponse indicates that the response could not be interpreted
-	// as exactly one valid song.
-	ErrInvalidResponse = errors.New("invalid youtube response")
+	// ErrInvalidResponse indicates that the extracted output could not be
+	// trusted as exactly one valid song.
+	ErrInvalidResponse = errors.New("invalid youtube metadata")
 )
 
-// MetadataProvider resolves YouTube video IDs into songs using the YouTube
-// Data API v3.
+// commandRunner executes an external command with an argument vector.
 //
-// The provider maps snippet.title to Song.Title, snippet.channelTitle to
-// Song.Channel and contentDetails.duration to Song.Duration. Song.Artist and
-// Song.Album are left empty because the API does not reliably expose them.
+// It exists so unit tests can exercise the adapter without requiring yt-dlp or
+// network access. Production uses execRunner.
+type commandRunner interface {
+	Run(ctx context.Context, name string, args ...string) (stdout, stderr []byte, err error)
+}
+
+// MetadataProvider resolves YouTube video IDs into songs by invoking yt-dlp.
+//
+// The provider maps the video id, title, channel (falling back to uploader) and
+// duration fields into domain.Song. Song.Artist and Song.Album are left empty
+// because yt-dlp does not reliably identify the performing artist.
 type MetadataProvider struct {
-	apiKey  string
-	client  *http.Client
-	baseURL string
+	binary  string
+	timeout time.Duration
+	runner  commandRunner
 }
 
 var _ application.MetadataProvider = (*MetadataProvider)(nil)
 
-// NewMetadataProvider constructs a MetadataProvider. The API key is trimmed
-// and must not be blank. A nil client is replaced by an http.Client with a
-// 10-second timeout.
-func NewMetadataProvider(apiKey string, client *http.Client) (*MetadataProvider, error) {
-	apiKey = strings.TrimSpace(apiKey)
-	if apiKey == "" {
-		return nil, fmt.Errorf("new youtube metadata provider: %w", ErrMissingAPIKey)
+// NewMetadataProvider constructs a provider that invokes yt-dlp from PATH. It
+// performs no environment lookup and requires no credential.
+func NewMetadataProvider() *MetadataProvider {
+	return newMetadataProvider(defaultBinary, defaultTimeout, execRunner{})
+}
+
+// newMetadataProvider constructs a provider with explicit process settings. It
+// is unexported so the public API stays minimal while tests can inject a fake
+// runner and a short timeout.
+func newMetadataProvider(binary string, timeout time.Duration, runner commandRunner) *MetadataProvider {
+	binary = strings.TrimSpace(binary)
+	if binary == "" {
+		binary = defaultBinary
 	}
-	if client == nil {
-		client = &http.Client{Timeout: defaultTimeout}
+	if timeout <= 0 {
+		timeout = defaultTimeout
+	}
+	if runner == nil {
+		runner = execRunner{}
 	}
 
 	return &MetadataProvider{
-		apiKey:  apiKey,
-		client:  client,
-		baseURL: defaultBaseURL,
-	}, nil
+		binary:  binary,
+		timeout: timeout,
+		runner:  runner,
+	}
 }
 
 // Song resolves the song metadata for id.
 //
-// It returns an error wrapping domain.ErrSongNotFound when YouTube reports no
-// matching video. Errors never contain the API key or the request URL.
+// An empty ID fails before any process is started. The caller's context is
+// wrapped with the provider timeout, and cancellation or deadline errors are
+// returned directly so callers can branch with errors.Is.
 func (p *MetadataProvider) Song(ctx context.Context, id domain.VideoID) (domain.Song, error) {
 	if id == "" {
 		return domain.Song{}, fmt.Errorf("youtube song: %w", domain.ErrInvalidVideoID)
 	}
-
-	body, err := p.fetch(ctx, id)
-	if err != nil {
-		return domain.Song{}, err
+	if err := ctx.Err(); err != nil {
+		return domain.Song{}, fmt.Errorf("youtube song: %w", err)
 	}
 
-	return decodeSong(id, body)
+	ctx, cancel := context.WithTimeout(ctx, p.timeout)
+	defer cancel()
+
+	stdout, _, err := p.runner.Run(ctx, p.binary, extractionArgs(id)...)
+
+	// A killed child reports an exit signal, not a context error. Check the
+	// context explicitly so cancellation and timeouts keep their identity.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return domain.Song{}, fmt.Errorf("youtube song: %w", ctxErr)
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return domain.Song{}, fmt.Errorf("youtube song: %w", err)
+	}
+	if err != nil {
+		return domain.Song{}, extractionError(err)
+	}
+
+	if len(stdout) > maxOutputBytes {
+		return domain.Song{}, fmt.Errorf(
+			"youtube song: output exceeds %d bytes: %w",
+			maxOutputBytes, ErrInvalidResponse,
+		)
+	}
+
+	return decodeSong(id, stdout)
 }
 
-// fetch performs the videos request and returns a bounded response body.
-func (p *MetadataProvider) fetch(ctx context.Context, id domain.VideoID) ([]byte, error) {
-	endpoint, err := url.Parse(p.baseURL)
-	if err != nil {
-		return nil, fmt.Errorf("youtube song: build request: %w", ErrRequestFailed)
-	}
-	query := endpoint.Query()
-	query.Set("part", requestedParts)
-	query.Set("id", id.String())
-	query.Set("key", p.apiKey)
-	endpoint.RawQuery = query.Encode()
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
-	if err != nil {
-		return nil, fmt.Errorf("youtube song: build request: %w", ErrRequestFailed)
-	}
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return nil, transportError(err)
-	}
-	defer func() {
-		_ = resp.Body.Close()
-	}()
-
-	if resp.StatusCode < http.StatusOK || resp.StatusCode > 299 {
-		return nil, statusError(resp)
-	}
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("youtube song: read response: %w", ErrRequestFailed)
-	}
-	if len(body) > maxResponseBytes {
-		return nil, fmt.Errorf("youtube song: response exceeds %d bytes: %w", maxResponseBytes, ErrInvalidResponse)
-	}
-
-	return body, nil
-}
-
-// transportError wraps a transport failure while dropping the request URL,
-// which carries the API key, from the reported message.
-func transportError(err error) error {
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) && urlErr.Err != nil {
-		return fmt.Errorf("youtube song: %w: %w", ErrRequestFailed, urlErr.Err)
-	}
-
-	return fmt.Errorf("youtube song: %w: %w", ErrRequestFailed, err)
-}
-
-// statusError classifies a non-2xx response. The response body is inspected
-// for quota reasons but is never echoed in the returned error.
-func statusError(resp *http.Response) error {
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
-
-	switch resp.StatusCode {
-	case http.StatusTooManyRequests:
-		return fmt.Errorf("youtube song: %w", ErrRateLimited)
-	case http.StatusUnauthorized:
-		return fmt.Errorf("youtube song: %w", ErrUnauthorized)
-	case http.StatusForbidden:
-		if hasQuotaReason(body) {
-			return fmt.Errorf("youtube song: %w", ErrRateLimited)
-		}
-		return fmt.Errorf("youtube song: %w", ErrUnauthorized)
-	default:
-		return fmt.Errorf("youtube song: unexpected status %d: %w", resp.StatusCode, ErrRequestFailed)
+// extractionArgs builds the deterministic yt-dlp invocation. The URL is
+// reconstructed from the validated video ID so playlist, tracking and other
+// user-supplied query data never reach the child process.
+func extractionArgs(id domain.VideoID) []string {
+	return []string{
+		"--ignore-config",
+		"--no-playlist",
+		"--no-warnings",
+		"--dump-single-json",
+		"--",
+		canonicalWatchURL(id),
 	}
 }
 
-// hasQuotaReason reports whether an error payload carries a quota or rate
-// limit reason.
-func hasQuotaReason(body []byte) bool {
-	var payload struct {
-		Error struct {
-			Errors []struct {
-				Reason string `json:"reason"`
-			} `json:"errors"`
-		} `json:"error"`
+// canonicalWatchURL builds a YouTube watch URL from a validated video ID.
+func canonicalWatchURL(id domain.VideoID) string {
+	u := url.URL{
+		Scheme: "https",
+		Host:   "www.youtube.com",
+		Path:   "/watch",
 	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return false
-	}
+	query := u.Query()
+	query.Set("v", id.String())
+	u.RawQuery = query.Encode()
 
-	for _, apiErr := range payload.Error.Errors {
-		switch apiErr.Reason {
-		case "quotaExceeded", "rateLimitExceeded":
-			return true
-		}
-	}
-
-	return false
+	return u.String()
 }
 
-// decodeSong maps the videos response into a domain song.
+// extractionError classifies a failed process without exposing its stderr.
+func extractionError(err error) error {
+	if isMissingExecutable(err) {
+		return fmt.Errorf("youtube song: %w: %w", ErrExecutableNotFound, err)
+	}
+
+	return fmt.Errorf("youtube song: %w: %w", ErrExtractionFailed, err)
+}
+
+// isMissingExecutable reports whether err means the binary was not found. A
+// bare name produces *exec.Error wrapping exec.ErrNotFound, while an explicit
+// path produces *fs.PathError wrapping fs.ErrNotExist.
+func isMissingExecutable(err error) bool {
+	return errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist)
+}
+
+// decodeSong maps the yt-dlp JSON object into a domain song.
 func decodeSong(id domain.VideoID, body []byte) (domain.Song, error) {
 	var payload struct {
-		Items []struct {
-			ID      string `json:"id"`
-			Snippet struct {
-				Title        string `json:"title"`
-				ChannelTitle string `json:"channelTitle"`
-			} `json:"snippet"`
-			ContentDetails struct {
-				Duration string `json:"duration"`
-			} `json:"contentDetails"`
-		} `json:"items"`
+		ID       string   `json:"id"`
+		Title    string   `json:"title"`
+		Channel  string   `json:"channel"`
+		Uploader string   `json:"uploader"`
+		Duration *float64 `json:"duration"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return domain.Song{}, fmt.Errorf("youtube song: decode response: %w", ErrInvalidResponse)
 	}
 
-	switch len(payload.Items) {
-	case 0:
-		return domain.Song{}, fmt.Errorf("youtube song: %w", domain.ErrSongNotFound)
-	case 1:
-	default:
+	if payload.ID == "" || payload.ID != id.String() {
 		return domain.Song{}, fmt.Errorf(
-			"youtube song: expected one item, got %d: %w",
-			len(payload.Items), ErrInvalidResponse,
+			"youtube song: response id does not match request: %w",
+			ErrInvalidResponse,
 		)
 	}
 
-	item := payload.Items[0]
-	if item.ID != id.String() {
-		return domain.Song{}, fmt.Errorf("youtube song: response id does not match request: %w", ErrInvalidResponse)
-	}
-
-	title := strings.TrimSpace(item.Snippet.Title)
+	title := strings.TrimSpace(payload.Title)
 	if title == "" {
 		return domain.Song{}, fmt.Errorf("youtube song: response title is blank: %w", ErrInvalidResponse)
 	}
 
-	duration, err := parseISODuration(item.ContentDetails.Duration)
+	duration, err := parseDuration(payload.Duration)
 	if err != nil {
-		return domain.Song{}, fmt.Errorf("youtube song: invalid duration: %w: %w", ErrInvalidResponse, err)
+		return domain.Song{}, fmt.Errorf("youtube song: %w: %w", ErrInvalidResponse, err)
+	}
+
+	channel := strings.TrimSpace(payload.Channel)
+	if channel == "" {
+		channel = strings.TrimSpace(payload.Uploader)
 	}
 
 	return domain.Song{
 		VideoID:  id,
 		Title:    title,
-		Channel:  strings.TrimSpace(item.Snippet.ChannelTitle),
+		Channel:  channel,
 		Duration: duration,
 	}, nil
 }
 
-const (
-	rankDay = iota
-	rankHour
-	rankMinute
-	rankSecond
-)
-
-// parseISODuration parses the subset of ISO 8601 durations that the YouTube
-// Data API emits: P[nD][T[nH][nM][nS]].
-//
-// Designators must be uppercase, ordered and unique. Weeks, years, months,
-// fractional seconds, signs and values that overflow time.Duration are
-// rejected.
-func parseISODuration(raw string) (time.Duration, error) {
-	if raw == "" {
-		return 0, errors.New("duration is empty")
-	}
-	if raw[0] != 'P' {
-		return 0, errors.New("duration must start with P")
+// parseDuration converts yt-dlp's duration in seconds into time.Duration. A
+// missing or negative duration is rejected rather than rendered as 0:00.
+func parseDuration(seconds *float64) (time.Duration, error) {
+	if seconds == nil {
+		return 0, errors.New("duration is missing")
 	}
 
-	rest := raw[1:]
-	if rest == "" {
-		return 0, errors.New("duration has no components")
+	value := *seconds
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return 0, errors.New("duration is not finite")
 	}
-
-	var (
-		total    int64
-		inTime   bool
-		lastRank = -1
-	)
-
-	for rest != "" {
-		if rest[0] == 'T' {
-			if inTime {
-				return 0, errors.New("duplicate time designator")
-			}
-			inTime = true
-			rest = rest[1:]
-			if rest == "" {
-				return 0, errors.New("time designator has no components")
-			}
-			continue
-		}
-
-		value, unit, remainder, err := splitComponent(rest)
-		if err != nil {
-			return 0, err
-		}
-		rest = remainder
-
-		rank, factor, ok := durationUnit(unit)
-		if !ok {
-			return 0, fmt.Errorf("unsupported duration designator %q", string(unit))
-		}
-		if rank == rankDay && inTime {
-			return 0, errors.New("day designator is not valid after T")
-		}
-		if rank != rankDay && !inTime {
-			return 0, fmt.Errorf("designator %q is only valid after T", string(unit))
-		}
-		if rank <= lastRank {
-			return 0, fmt.Errorf("designator %q is duplicated or out of order", string(unit))
-		}
-		lastRank = rank
-
-		seconds, ok := mulInt64(value, factor)
-		if !ok {
-			return 0, errors.New("duration overflows")
-		}
-		total, ok = addInt64(total, seconds)
-		if !ok {
-			return 0, errors.New("duration overflows")
-		}
+	if value < 0 {
+		return 0, errors.New("duration is negative")
 	}
-
-	if total > math.MaxInt64/int64(time.Second) {
+	const maxSeconds = float64(math.MaxInt64) / float64(time.Second)
+	if value >= maxSeconds {
 		return 0, errors.New("duration overflows")
 	}
 
-	return time.Duration(total) * time.Second, nil
+	return time.Duration(value * float64(time.Second)), nil
 }
 
-// splitComponent splits a leading "<number><designator>" pair from s.
-func splitComponent(s string) (value int64, unit byte, rest string, err error) {
-	i := 0
-	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
-		i++
-	}
-	if i == 0 {
-		return 0, 0, "", errors.New("duration component is missing a number")
-	}
-	if i == len(s) {
-		return 0, 0, "", errors.New("duration component is missing a designator")
-	}
+// execRunner runs a command with bounded capture and a scrubbed environment.
+type execRunner struct{}
 
-	value, err = strconv.ParseInt(s[:i], 10, 64)
-	if err != nil {
-		return 0, 0, "", fmt.Errorf("duration component %q is not a valid number", s[:i])
-	}
+// Run implements commandRunner using os/exec. It never uses a shell.
+func (execRunner) Run(ctx context.Context, name string, args ...string) ([]byte, []byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = waitDelay
+	cmd.Env = filterEnv(os.Environ())
+	cmd.Stdin = nil
 
-	return value, s[i], s[i+1:], nil
+	var stdout, stderr boundedBuffer
+	stdout.limit = maxOutputBytes + 1
+	stderr.limit = maxErrorBytes
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	err := cmd.Run()
+
+	return stdout.Bytes(), stderr.Bytes(), err
 }
 
-// durationUnit maps a designator to its order rank and length in seconds.
-func durationUnit(unit byte) (rank int, seconds int64, ok bool) {
-	switch unit {
-	case 'D':
-		return rankDay, 86400, true
-	case 'H':
-		return rankHour, 3600, true
-	case 'M':
-		return rankMinute, 60, true
-	case 'S':
-		return rankSecond, 1, true
-	default:
-		return 0, 0, false
-	}
+// boundedBuffer keeps at most limit bytes and silently discards the rest. It
+// must never return an error on overflow, otherwise the child can block on a
+// full pipe.
+type boundedBuffer struct {
+	buffer bytes.Buffer
+	limit  int
 }
 
-// mulInt64 multiplies two non-negative values, reporting overflow.
-func mulInt64(a, b int64) (int64, bool) {
-	if a == 0 || b == 0 {
-		return 0, true
-	}
-	if a > math.MaxInt64/b {
-		return 0, false
-	}
+// Write implements io.Writer.
+func (b *boundedBuffer) Write(p []byte) (int, error) {
+	n := len(p)
 
-	return a * b, true
+	remaining := b.limit - b.buffer.Len()
+	if remaining <= 0 {
+		return n, nil
+	}
+	if len(p) > remaining {
+		p = p[:remaining]
+	}
+	_, _ = b.buffer.Write(p)
+
+	return n, nil
 }
 
-// addInt64 adds two non-negative values, reporting overflow.
-func addInt64(a, b int64) (int64, bool) {
-	if a > math.MaxInt64-b {
-		return 0, false
+// Bytes returns the captured prefix.
+func (b *boundedBuffer) Bytes() []byte {
+	return b.buffer.Bytes()
+}
+
+// allowedEnvKeys is the minimal child environment. It keeps the variables
+// yt-dlp needs to find itself, write temporary files, negotiate TLS and honour
+// proxies, while withholding application secrets such as GENIUS_TOKEN.
+var allowedEnvKeys = map[string]struct{}{
+	"PATH":             {},
+	"HOME":             {},
+	"USERPROFILE":      {},
+	"TMPDIR":           {},
+	"TEMP":             {},
+	"TMP":              {},
+	"APPDATA":          {},
+	"LOCALAPPDATA":     {},
+	"SYSTEMROOT":       {},
+	"WINDIR":           {},
+	"COMSPEC":          {},
+	"PATHEXT":          {},
+	"LANG":             {},
+	"LC_ALL":           {},
+	"LC_CTYPE":         {},
+	"SSL_CERT_FILE":    {},
+	"SSL_CERT_DIR":     {},
+	"PYTHONUTF8":       {},
+	"PYTHONIOENCODING": {},
+	"XDG_CACHE_HOME":   {},
+	"XDG_CONFIG_HOME":  {},
+	"HTTP_PROXY":       {},
+	"HTTPS_PROXY":      {},
+	"NO_PROXY":         {},
+	"ALL_PROXY":        {},
+}
+
+// filterEnv returns only allowlisted environment entries. Keys are compared
+// case-insensitively so lowercase proxy variables are preserved on Unix.
+func filterEnv(environ []string) []string {
+	filtered := make([]string, 0, len(environ))
+
+	for _, entry := range environ {
+		key, _, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		if _, allowed := allowedEnvKeys[strings.ToUpper(key)]; allowed {
+			filtered = append(filtered, entry)
+		}
 	}
 
-	return a + b, true
+	return filtered
 }

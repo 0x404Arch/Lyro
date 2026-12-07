@@ -13,9 +13,11 @@ import (
 
 // MetadataProvider resolves a video identifier into a normalized song.
 type MetadataProvider interface {
-	// Song returns the song metadata for id. Implementations must return an
-	// error wrapping domain.ErrSongNotFound when the video does not exist or
-	// is unavailable.
+	// Song returns the song metadata for id. Implementations should return an
+	// error wrapping domain.ErrSongNotFound when they can conclusively
+	// determine that the video does not exist or is unavailable. When the
+	// provider cannot distinguish that case from another failure, it returns a
+	// provider-specific error instead.
 	Song(ctx context.Context, id domain.VideoID) (domain.Song, error)
 }
 

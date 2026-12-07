@@ -474,7 +474,7 @@ func TestRunHelp(t *testing.T) {
 				"Usage:",
 				"lyro <youtube-music-url>",
 				"lyro https://music.youtube.com/watch?v=" + testVideoID,
-				"YouTube Data API",
+				"yt-dlp",
 				"Lyrics lookup arrives in a later milestone",
 			} {
 				if !strings.Contains(help, want) {
@@ -482,6 +482,33 @@ func TestRunHelp(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestWriteSongSanitizesControlCharacters(t *testing.T) {
+	t.Parallel()
+
+	song := defaultSong()
+	song.Title = "Title\x1b[31m Red"
+	song.Artist = "Artist\x00 Name"
+	song.Album = "Album\tName"
+	song.Channel = "Channel\r\nNext"
+
+	var stdout bytes.Buffer
+	if err := writeSong(&stdout, song); err != nil {
+		t.Fatalf("writeSong() unexpected error: %v", err)
+	}
+
+	got := stdout.String()
+	for _, forbidden := range []string{"\x1b", "\x00", "\r", "\n\n"} {
+		if strings.Contains(got, forbidden) {
+			t.Errorf("writeSong() output contains control sequence %q: %q", forbidden, got)
+		}
+	}
+
+	want := "Title: Title[31m Red\nArtist: Artist Name\nAlbum: Album Name\nChannel: Channel  Next\nDuration: 3:33\nVideo ID: " + testVideoID + "\n"
+	if got != want {
+		t.Errorf("writeSong() = %q, want %q", got, want)
 	}
 }
 

@@ -92,8 +92,8 @@ func NewRootCommand(logger *slog.Logger, newResolver ResolverFactory, stdout, st
 		Use:   "lyro <youtube-music-url>",
 		Short: "Resolve song metadata from a YouTube Music URL",
 		Long: `Lyro validates a YouTube or YouTube Music URL, resolves the song with the
-YouTube Data API, and prints the available metadata. Lyrics lookup arrives in
-a later milestone.`,
+external yt-dlp executable, and prints the available metadata. Lyrics lookup
+arrives in a later milestone.`,
 		Example:       "  lyro https://music.youtube.com/watch?v=dQw4w9WgXcQ",
 		Args:          validateArgs,
 		SilenceErrors: true,
@@ -175,15 +175,15 @@ func resolveError(err error) error {
 // writeSong prints the resolved metadata, one field per line. Optional fields
 // are omitted when they are empty so the output stays readable.
 func writeSong(w io.Writer, song domain.Song) error {
-	lines := []string{"Title: " + song.Title}
+	lines := []string{"Title: " + sanitizeField(song.Title)}
 
-	if artist := strings.TrimSpace(song.Artist); artist != "" {
+	if artist := strings.TrimSpace(sanitizeField(song.Artist)); artist != "" {
 		lines = append(lines, "Artist: "+artist)
 	}
-	if album := strings.TrimSpace(song.Album); album != "" {
+	if album := strings.TrimSpace(sanitizeField(song.Album)); album != "" {
 		lines = append(lines, "Album: "+album)
 	}
-	if channel := strings.TrimSpace(song.Channel); channel != "" {
+	if channel := strings.TrimSpace(sanitizeField(song.Channel)); channel != "" {
 		lines = append(lines, "Channel: "+channel)
 	}
 
@@ -194,6 +194,23 @@ func writeSong(w io.Writer, song domain.Song) error {
 
 	_, err := io.WriteString(w, strings.Join(lines, "\n")+"\n")
 	return err
+}
+
+// sanitizeField removes control characters from externally supplied metadata
+// before it reaches the terminal. Line breaks and tabs become spaces so a title
+// cannot inject extra output lines; other C0, DEL and C1 controls are dropped.
+func sanitizeField(value string) string {
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case '\n', '\r', '\t':
+			return ' '
+		}
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			return -1
+		}
+
+		return r
+	}, value)
 }
 
 // formatDuration renders a duration as m:ss under an hour and h:mm:ss at or

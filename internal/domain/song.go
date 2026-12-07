@@ -20,7 +20,7 @@ var (
 // Song is a normalized song identity resolved from a YouTube video.
 //
 // Artist and Album are intentionally left empty by the YouTube metadata
-// provider: the YouTube Data API does not reliably expose either, and a
+// provider: YouTube video metadata does not reliably expose either, and a
 // video's channel is not necessarily the performing artist. The channel's
 // display title is recorded in Channel instead. Callers must not assume Artist
 // is populated until a provider supplies it.
