@@ -32,7 +32,7 @@ The project is developed in two phases:
 - TUI: Bubble Tea
 - Styling: Lip Gloss
 - Components: Bubbles
-- Metadata: yt-dlp (external executable; no YouTube Data API key)
+- Metadata: yt-dlp-go (Go library; no YouTube Data API key)
 - Lyrics: Genius and compliant lyrics providers
 - HTTP: net/http
 - Configuration: Viper
@@ -57,8 +57,7 @@ Follow Clean Architecture principles with pragmatic boundaries.
 
 ### Infrastructure
 - Implements external API integrations.
-- Handles HTTP requests or external process execution, response mapping and
-  API errors.
+- Handles HTTP requests, response mapping and API errors.
 - Must not contain presentation logic.
 
 ### CLI
@@ -119,21 +118,22 @@ Follow Clean Architecture principles with pragmatic boundaries.
 - Do not bypass provider access restrictions.
 - Respect API terms and copyright restrictions.
 
-### External process integration
+### YouTube metadata integration
 
-YouTube metadata is extracted with the external `yt-dlp` executable. Do not
-reintroduce the YouTube Data API or require a Google API key.
+YouTube metadata is resolved with the `github.com/0x404Arch/yt-dlp-go` library.
+Do not reintroduce the YouTube Data API or require a Google API key, and do not
+shell out to the `yt-dlp` executable.
 
-- Invoke executables with `os/exec` argument arrays; never use a shell or
-  string interpolation.
-- Pass `--ignore-config` to tools that auto-load user configuration, and pass a
-  minimal, scrubbed environment so application secrets are not inherited.
-- Respect context cancellation and set an execution timeout.
-- Bound captured stdout and stderr; never block the child on a full pipe.
-- Never include child-process stderr, URLs, or secrets in user-facing errors or
-  logs.
-- Treat `yt-dlp` as a rolling external dependency and document version and
-  installation requirements.
+- Pass only a validated video ID to the library; never forward the raw user URL.
+- Inject an `http.Client` with an explicit timeout and respect context
+  cancellation.
+- Bound and validate the response: the returned ID must match, the title must be
+  non-blank and the duration must be positive.
+- Treat the library as a rolling dependency. Its InnerTube client profiles can
+  go stale; update it and test metadata resolution after upgrading.
+- Never log raw URLs or provider payloads, and never include them in
+  user-facing errors.
+- Do not implement downloads, playback or audio streaming in Phase 1.
 
 ## 8. Testing
 
@@ -141,8 +141,8 @@ reintroduce the YouTube Data API or require a Google API key.
 - Use table-driven tests where appropriate.
 - Mock external dependencies through interfaces.
 - Use httptest for HTTP client tests.
-- Use a fake command runner for external-process adapters; unit tests must not
-  require `yt-dlp` or network access.
+- Use a fake video client for the YouTube metadata adapter; unit tests must not
+  require network access.
 - Test invalid URLs and malformed responses.
 - Test API failures and context cancellation.
 - Test Bubble Tea state transitions.

@@ -1,6 +1,6 @@
 # 🎵 Lyro: Music, Lyrics, and the Terminal
 
-Lyro is a terminal-based lyrics application built with Go. It lets you look up songs using YouTube Music URLs, retrieve song metadata, find matching lyrics, and read them directly in your terminal through an interactive TUI.
+Lyro is a terminal-based lyrics application built with Go. It lets you look up songs using YouTube Music URLs, retrieve song metadata, find matching lyrics, and read them directly in your terminal.
 
 Built for developers and terminal enthusiasts who enjoy music without leaving their command-line environment.
 
@@ -14,7 +14,7 @@ Lyro aims to bring music discovery and lyrics directly into the terminal.
 
 Instead of switching between a music application, browser, and lyrics website, Lyro provides a unified terminal interface for looking up songs and following their lyrics.
 
-The project is being developed incrementally, with lyrics lookup as the initial focus and music playback planned for a later phase.
+The project is being developed incrementally, with lyrics lookup and an interactive terminal interface as the initial focus and music playback planned for a later phase.
 
 ## Features
 
@@ -45,48 +45,64 @@ The project is being developed incrementally, with lyrics lookup as the initial 
 | Bubble Tea | Terminal UI framework |
 | Lip Gloss | Terminal styling |
 | Bubbles | Reusable TUI components |
-| yt-dlp (external) | Song metadata |
-| Genius API | Song and lyrics discovery |
+| yt-dlp-go | Song metadata |
+| Genius API | Song search and matching |
+| Genius song pages | Full lyrics retrieval |
 
 ## Architecture
 
 Lyro follows a modular architecture inspired by Clean Architecture principles.
 
 ```mermaid
+flowchart LR
+    CLI[cmd/lyro] --> APP[application]
+    CLI --> TUI[internal/tui]
+    TUI --> APP
+    CLI --> DOM[domain]
+    TUI --> DOM
+    APP --> DOM
+    APP --> YT[youtube adapter]
+    APP --> GENIUS[Genius adapter]
+    YT --> LIB[yt-dlp-go]
+    GENIUS --> API[Genius API]
+    GENIUS --> PAGE[Genius song page]
 ```
 
 > The architecture keeps application logic independent of external APIs and presentation frameworks, making it easier to extend and maintain.
 
 ## Get Started
 
-Lyro currently resolves song metadata from a YouTube or YouTube Music URL.
-Lyrics lookup, the interactive TUI and playback are not implemented yet.
+Lyro resolves song metadata from a YouTube or YouTube Music URL, matches the
+song on Genius, and shows its lyrics. In a terminal it opens an interactive
+interface; when output is piped or redirected it prints plain text instead.
+Music playback is not implemented yet.
 
 ### Requirements
 
 - Go 1.24 or newer.
-- `yt-dlp` installed and available on `PATH`.
+- A Genius client access token in `GENIUS_TOKEN`.
 
 Lyro does **not** use the YouTube Data API and does **not** require a Google API
-key. Install and keep `yt-dlp` current, because YouTube extraction changes
-frequently:
+key, Python, or the `yt-dlp` executable. Metadata is read through the
+[`yt-dlp-go`](https://github.com/0x404Arch/yt-dlp-go) library, which talks to
+YouTube's player API directly.
 
-```bash
-# macOS
-brew install yt-dlp
-
-# Linux (or use your distribution package)
-pipx install yt-dlp
-
-# Windows
-winget install yt-dlp
-```
+The Genius token is used only for the search API request. Lyro fetches the
+matched song page to read the full lyrics and never sends the token to that page.
 
 ### Build and run
 
 ```bash
 go build ./cmd/lyro
+
+# Open the interactive URL prompt.
+./lyro
+
+# Open the interactive interface with a song already loading.
 ./lyro "https://music.youtube.com/watch?v=dQw4w9WgXcQ"
+
+# Print plain text instead of opening the interface.
+./lyro --no-tui "https://music.youtube.com/watch?v=dQw4w9WgXcQ"
 ```
 
 Alternatively, build and run in one step with the repository script:
@@ -95,22 +111,49 @@ Alternatively, build and run in one step with the repository script:
 ./scripts/run.sh "https://music.youtube.com/watch?v=dQw4w9WgXcQ"
 ```
 
-Example output:
+### Interactive interface
+
+The interface opens automatically when both standard input and standard output
+are terminals. Pipes, redirects and CI runs fall back to plain-text output.
+
+| Key | Action |
+| --- | --- |
+| `enter` | Look up the URL in the input field. |
+| `↑` / `↓`, `j` / `k` | Scroll one line. |
+| `pgup` / `pgdn` | Scroll one page. |
+| `home` / `end`, `g` / `G` | Jump to the top or bottom of the lyrics. |
+| `esc` | Cancel a lookup, or return to the URL prompt. |
+| `?` | Toggle the keyboard help panel. |
+| `q` / `ctrl+c` | Quit. |
+
+Plain-text output looks like this:
 
 ```text
-Title: Rick Astley - Never Gonna Give You Up (Official Video)
-Channel: Rick Astley
+Title: Example Song (Official Video)
+Artist: Example Artist
+Channel: Example Artist
 Duration: 3:33
 Video ID: dQw4w9WgXcQ
+Source: genius
+
+[Verse 1]
+First line of the lyrics
+Second line of the lyrics
+
+[Chorus]
+Another line of the lyrics
 ```
 
 `Artist:` and `Album:` lines appear only when a provider supplies those values;
-`yt-dlp` does not reliably identify the performing artist or album, so Lyro
-records the channel separately and does not guess. Duration is printed as
-`m:ss`, or `h:mm:ss` for videos an hour or longer.
+the YouTube player response identifies the channel author, not necessarily the
+performing artist, so Lyro records the channel separately and does not guess.
+Duration is printed as `m:ss`, or `h:mm:ss` for videos an hour or longer. The
+metadata block is followed by the lyrics source and the lyrics text, separated by
+one blank line.
 
-Only metadata resolution is wired to the CLI in this milestone. Lyrics lookup,
-the interactive TUI and playback remain later work.
+Lyrics lookup and the interactive interface are implemented; playback remains
+later work. Users are responsible for complying with Genius's terms and
+applicable copyright law.
 
 ## Project Background
 

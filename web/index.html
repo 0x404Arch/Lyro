@@ -726,7 +726,7 @@
 <span class="p">$ </span>./lyro <span class="c">"https://music.youtube.com/watch?v=…"</span></pre>
         <button id="copy" type="button">Copy</button>
       </div>
-      <p class="note">Needs Go 1.24+ and yt-dlp on your PATH. No Google API key required. Lyrics lookup is next; the
+      <p class="note">Needs Go 1.24+. No external tools or Google API key required. Lyrics lookup is next; the
         player is planned after that.</p>
     </section>
 
@@ -814,7 +814,7 @@
         if (m) {
           var u = m[1], id = (u.match(/[?&]v=([\w-]{6,})/) || u.match(/youtu\.be\/([\w-]{6,})/) || [])[1];
           if (!/youtu/.test(u) || !id) { el('error: not a YouTube or YouTube Music URL', 'er'); return }
-          var w = el('Resolving with yt-dlp…', 'm');
+          var w = el('Resolving from YouTube…', 'm');
           setTimeout(function () { w.remove(); el('Title: Midnight Terminal (Official Audio)'); el('Channel: The Pipe Dreams'); el('Duration: 3:20'); el('Video ID: ' + esc(id)); el('<span class="m">Lyrics lookup and the player are coming next. Run</span> lyro <span class="m">for a preview.</span>') }, 700); return
         }
         el('lyro-shell: command not found: ' + esc(cmd.split(' ')[0]) + '. Try <span class="k">help</span>.', 'er')
