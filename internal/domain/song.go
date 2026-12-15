@@ -9,6 +9,12 @@ var (
 	// ErrSongNotFound indicates that no song matched the requested video.
 	ErrSongNotFound = errors.New("song not found")
 
+	// ErrVideoUnavailable indicates that the provider refused to serve the
+	// video, for example because it is private, age-restricted or
+	// region-locked. It is distinct from ErrSongNotFound because the video may
+	// exist even when Lyro cannot read its metadata.
+	ErrVideoUnavailable = errors.New("video unavailable")
+
 	// ErrLyricsNotFound indicates that no lyrics were available for a song.
 	ErrLyricsNotFound = errors.New("lyrics not found")
 
