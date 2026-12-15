@@ -82,10 +82,7 @@ Music playback is not implemented yet.
 - Go 1.24 or newer.
 - A Genius client access token in `GENIUS_TOKEN`.
 
-Lyro does **not** use the YouTube Data API and does **not** require a Google API
-key, Python, or the `yt-dlp` executable. Metadata is read through the
-[`yt-dlp-go`](https://github.com/0x404Arch/yt-dlp-go) library, which talks to
-YouTube's player API directly.
+> Lyro does **not** use the YouTube Data API and does **not** require a Google API key, Python, or the `yt-dlp` executable. Metadata is read through the [`yt-dlp-go`](https://github.com/0x404Arch/yt-dlp-go) library, which talks to YouTube's player API directly.
 
 The Genius token is used only for the search API request. Lyro fetches the
 matched song page to read the full lyrics and never sends the token to that page.
