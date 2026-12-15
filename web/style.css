@@ -766,7 +766,7 @@ h1 {
     gap: 36px
   }
 
-  .hero > section {
+  .hero>section {
     min-width: 0
   }
 }

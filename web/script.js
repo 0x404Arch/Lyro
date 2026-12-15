@@ -1,93 +1,435 @@
 (function () {
-  var out = document.getElementById('out'), inp = document.getElementById('in'), sh = document.getElementById('sh'), tui = document.getElementById('tui'), screen = document.getElementById('screen');
-  var pb = document.getElementById('pb'), pf = document.getElementById('pf');
-  var LY = [[2, "Neon on the wet street, I'm typing in the dark"], [7, "One link in my clipboard, one small spark"], [12, "Resolve it, resolve it, let the metadata flow"], [17, "Find the words I've been missing, let the verses show"], [null, ""], [24, "Scroll me through the chorus, line by line"], [29, "Every key a heartbeat, every prompt a sign"], [34, "I don't need a window, I don't need a screen"], [39, "Just a cursor and a melody in green"], [null, ""], [46, "Midnight terminal, keep the lights low"], [51, "Midnight terminal, let the verses glow"], [56, "Pipe it through the night and I'll follow where you go"], [61, "Midnight terminal, midnight terminal"], [null, ""], [70, "Press q when the last line fades"], [75, "Leave the cursor blinking where the music played"]];
-  var DUR = 200, pos = 0, playing = false, tuiOn = false, hold = 0, hist = [], hi = 0, lines = [];
-  function el(h, c) { var d = document.createElement('div'); d.className = 'ln ' + (c || ''); d.innerHTML = h; out.appendChild(d); sh.scrollTop = sh.scrollHeight; return d }
-  function esc(s) { return s.replace(/[&<>]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c] }) }
-  function banner() { el('<span class="k">Lyro demo shell</span> <span class="m">— a preview of the CLI</span>'); el('<span class="m">Type</span> lyro <span class="m">to open the interactive player, or</span> help <span class="m">for commands.</span>'); el('') }
-  function help() { el('<span class="k">lyro</span>            open the interactive player'); el('<span class="k">lyro "&lt;url&gt;"</span>    resolve metadata for a YouTube / YouTube Music link'); el('<span class="k">lyro --version</span> print the version'); el('<span class="k">clear</span>           clear the screen') }
-  function run(raw) {
-    var cmd = raw.trim(); el('<span class="k">~ $</span> ' + esc(raw));
-    if (!cmd) return; hist.push(cmd); hi = hist.length;
-    if (cmd === 'clear') { out.innerHTML = ''; return }
-    if (cmd === 'help' || cmd === 'lyro --help' || cmd === 'lyro -h') { help(); return }
-    if (cmd === 'lyro --version') { el('lyro v0.1.0'); return }
-    if (cmd === 'lyro') { openTui(); return }
-    var m = cmd.match(/^lyro\s+["']?([^"'\s]+)["']?$/);
-    if (m) {
-      var u = m[1], id = (u.match(/[?&]v=([\w-]{6,})/) || u.match(/youtu\.be\/([\w-]{6,})/) || [])[1];
-      if (!/youtu/.test(u) || !id) { el('error: not a YouTube or YouTube Music URL', 'er'); return }
-      var w = el('Resolving from YouTube…', 'm');
-      setTimeout(function () { w.remove(); el('Title: Midnight Terminal (Official Audio)'); el('Channel: The Pipe Dreams'); el('Duration: 3:20'); el('Video ID: ' + esc(id)); el('<span class="m">Lyrics lookup and the player are coming next. Run</span> lyro <span class="m">for a preview.</span>') }, 700); return
+  var output = document.getElementById("out");
+  var input = document.getElementById("in");
+  var shell = document.getElementById("sh");
+  var player = document.getElementById("tui");
+  var screen = document.getElementById("screen");
+  var progress = document.getElementById("pb");
+  var progressFill = document.getElementById("pf");
+  var lyricsBox = document.getElementById("lb");
+  var currentTime = document.getElementById("cur");
+  var playPauseButton = document.getElementById("pp");
+  var status = document.getElementById("stt");
+  var installCopyButton = document.getElementById("copy");
+  var toastElement = document.getElementById("toast");
+
+  var lyrics = [
+    [2, "Neon on the wet street, I'm typing in the dark"],
+    [7, "One link in my clipboard, one small spark"],
+    [12, "Resolve it, resolve it, let the metadata flow"],
+    [17, "Find the words I've been missing, let the verses show"],
+    [null, ""],
+    [24, "Scroll me through the chorus, line by line"],
+    [29, "Every key a heartbeat, every prompt a sign"],
+    [34, "I don't need a window, I don't need a screen"],
+    [39, "Just a cursor and a melody in green"],
+    [null, ""],
+    [46, "Midnight terminal, keep the lights low"],
+    [51, "Midnight terminal, let the verses glow"],
+    [56, "Pipe it through the night and I'll follow where you go"],
+    [61, "Midnight terminal, midnight terminal"],
+    [null, ""],
+    [70, "Press q when the last line fades"],
+    [75, "Leave the cursor blinking where the music played"],
+  ];
+
+  var duration = 200;
+  var position = 0;
+  var playing = false;
+  var playerOpen = false;
+  var manualScrollUntil = 0;
+  var commandHistory = [];
+  var historyIndex = 0;
+  var lyricLines = [];
+  var toastTimer;
+  var seekInProgress = false;
+
+  function addLine(html, className) {
+    var line = document.createElement("div");
+    line.className = "ln " + (className || "");
+    line.innerHTML = html;
+    output.appendChild(line);
+    shell.scrollTop = shell.scrollHeight;
+    return line;
+  }
+
+  function escapeHTML(value) {
+    return value.replace(/[&<>]/g, function (character) {
+      return {
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+      }[character];
+    });
+  }
+
+  function printBanner() {
+    addLine(
+      '<span class="k">Lyro demo shell</span> <span class="m">— a preview of the CLI</span>',
+    );
+    addLine(
+      '<span class="m">Type</span> lyro <span class="m">to open the interactive player, or</span> help <span class="m">for commands.</span>',
+    );
+    addLine("");
+  }
+
+  function printHelp() {
+    addLine(
+      '<span class="k">lyro</span>            open the interactive player',
+    );
+    addLine(
+      '<span class="k">lyro "&lt;url&gt;"</span>    resolve metadata for a YouTube / YouTube Music link',
+    );
+    addLine('<span class="k">lyro --version</span> print the version');
+    addLine('<span class="k">clear</span>           clear the screen');
+  }
+
+  // Shell commands provide a lightweight, local preview of Lyro's CLI.
+  function runCommand(rawCommand) {
+    var command = rawCommand.trim();
+    addLine('<span class="k">~ $</span> ' + escapeHTML(rawCommand));
+
+    if (!command) {
+      return;
     }
-    el('lyro-shell: command not found: ' + esc(cmd.split(' ')[0]) + '. Try <span class="k">help</span>.', 'er')
+
+    commandHistory.push(command);
+    historyIndex = commandHistory.length;
+
+    if (command === "clear") {
+      output.innerHTML = "";
+      return;
+    }
+
+    if (
+      command === "help" ||
+      command === "lyro --help" ||
+      command === "lyro -h"
+    ) {
+      printHelp();
+      return;
+    }
+
+    if (command === "lyro --version") {
+      addLine("lyro v0.1.0");
+      return;
+    }
+
+    if (command === "lyro") {
+      openPlayer();
+      return;
+    }
+
+    var match = command.match(/^lyro\s+["']?([^"'\s]+)["']?$/);
+    if (match) {
+      var url = match[1];
+      var videoMatch =
+        url.match(/[?&]v=([\w-]{6,})/) || url.match(/youtu\.be\/([\w-]{6,})/);
+      var videoID = videoMatch && videoMatch[1];
+
+      if (!/youtu/.test(url) || !videoID) {
+        addLine("error: not a YouTube or YouTube Music URL", "er");
+        return;
+      }
+
+      var loadingLine = addLine("Resolving from YouTube…", "m");
+      setTimeout(function () {
+        loadingLine.remove();
+        addLine("Title: Midnight Terminal (Official Audio)");
+        addLine("Channel: The Pipe Dreams");
+        addLine("Duration: 3:20");
+        addLine("Video ID: " + escapeHTML(videoID));
+        addLine(
+          '<span class="m">Lyrics lookup and the player are coming next. Run</span> lyro <span class="m">for a preview.</span>',
+        );
+      }, 700);
+      return;
+    }
+
+    addLine(
+      "lyro-shell: command not found: " +
+        escapeHTML(command.split(" ")[0]) +
+        '. Try <span class="k">help</span>.',
+      "er",
+    );
   }
-  function fmt(s) { s = Math.floor(s); return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0') }
-  var lb = document.getElementById('lb');
-  LY.forEach(function (l) { var p = document.createElement('p'); p.textContent = l[1]; if (l[0] === null) p.className = 'sp'; lb.appendChild(p); lines.push(p) });
-  var eq = document.getElementById('eq'); for (var i = 0; i < 12; i++) { var s = document.createElement('s'); s.style.animationDelay = (-Math.random()).toFixed(2) + 's'; s.style.animationDuration = (.5 + Math.random() * .8).toFixed(2) + 's'; eq.appendChild(s) }
-  function render() {
-    pf.style.width = (pos / DUR * 100) + '%'; document.getElementById('cur').textContent = fmt(pos);
-    pb.setAttribute('aria-valuenow', String(Math.round(pos)));
-    pb.setAttribute('aria-valuetext', fmt(pos));
-    var a = -1; LY.forEach(function (l, i) { if (l[0] !== null && l[0] <= pos) a = i });
-    lines.forEach(function (p, i) { p.classList.toggle('on', i === a) });
-    if (a >= 0 && Date.now() > hold) { var p = lines[a]; lb.scrollTo({ top: p.offsetTop - lb.clientHeight / 2 + p.offsetHeight / 2, behavior: 'smooth' }) }
-    document.getElementById('pp').textContent = playing ? '⏸' : '▶';
-    document.getElementById('stt').textContent = playing ? '● Playing' : '❚❚ Paused';
-    tui.classList.toggle('paused', !playing)
+
+  function formatTime(seconds) {
+    seconds = Math.floor(seconds);
+    return (
+      String(Math.floor(seconds / 60)).padStart(2, "0") +
+      ":" +
+      String(seconds % 60).padStart(2, "0")
+    );
   }
-  setInterval(function () { if (tuiOn && playing) { pos += .25; if (pos >= DUR) pos = 0; render() } }, 250);
-  function toast(t) { var e = document.getElementById('toast'); e.textContent = t; e.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(function () { e.classList.remove('on') }, 1600) }
-  function openTui() { tuiOn = true; playing = true; pos = 0; tui.classList.add('on'); screen.classList.add('player-open'); lb.scrollTop = 0; render(); inp.blur() }
-  function closeTui() { tuiOn = false; playing = false; tui.classList.remove('on'); screen.classList.remove('player-open'); el('lyro exited.', 'm'); inp.focus({ preventScroll: true }) }
-  function act(k) {
-    if (k === 'pp') playing = !playing;
-    else if (k === 'prev') pos = 0;
-    else if (k === 'next') { pos = 0; toast('Demo has one track') }
-    else if (k === 'left') pos = Math.max(0, pos - 10);
-    else if (k === 'right') pos = Math.min(DUR - 1, pos + 10);
-    else if (k === 'up' || k === 'down') { hold = Date.now() + 4000; lb.scrollBy({ top: (k === 'up' ? -1 : 1) * 48, behavior: 'smooth' }) }
-    else if (k === 'copy') { var t = LY.map(function (l) { return l[1] }).join('\n'); try { navigator.clipboard.writeText(t).then(function () { toast('Lyrics copied') }, function () { toast('Copy blocked by browser') }) } catch (e) { toast('Copy blocked by browser') } }
-    else if (k === 'quit') { closeTui(); return }
-    render()
+
+  function initializeLyrics() {
+    lyrics.forEach(function (lyric) {
+      var line = document.createElement("p");
+      line.textContent = lyric[1];
+
+      if (lyric[0] === null) {
+        line.className = "sp";
+      }
+
+      lyricsBox.appendChild(line);
+      lyricLines.push(line);
+    });
   }
-  var seeking = false;
-  function seekFromPointer(e) {
-    var r = pb.getBoundingClientRect();
-    var x = e.clientX;
-    pos = Math.max(0, Math.min(DUR, (x - r.left) / r.width * DUR));
-    render()
+
+  function initializeEqualizer() {
+    var equalizer = document.getElementById("eq");
+
+    for (var index = 0; index < 12; index++) {
+      var bar = document.createElement("s");
+      bar.style.animationDelay = (-Math.random()).toFixed(2) + "s";
+      bar.style.animationDuration =
+        (0.5 + Math.random() * 0.8).toFixed(2) + "s";
+      equalizer.appendChild(bar);
+    }
   }
-  pb.addEventListener('pointerdown', function (e) {
-    if (e.button !== 0) return;
-    seeking = true;
-    pb.setPointerCapture(e.pointerId);
-    seekFromPointer(e);
+
+  // Keep the mock player, progress bar, and highlighted lyric in sync.
+  function renderPlayer() {
+    progressFill.style.width = (position / duration) * 100 + "%";
+    currentTime.textContent = formatTime(position);
+    progress.setAttribute("aria-valuenow", String(Math.round(position)));
+    progress.setAttribute("aria-valuetext", formatTime(position));
+
+    var activeLine = -1;
+    lyrics.forEach(function (lyric, index) {
+      if (lyric[0] !== null && lyric[0] <= position) {
+        activeLine = index;
+      }
+    });
+
+    lyricLines.forEach(function (line, index) {
+      line.classList.toggle("on", index === activeLine);
+    });
+
+    if (activeLine >= 0 && Date.now() > manualScrollUntil) {
+      var lineToCenter = lyricLines[activeLine];
+      lyricsBox.scrollTo({
+        top:
+          lineToCenter.offsetTop -
+          lyricsBox.clientHeight / 2 +
+          lineToCenter.offsetHeight / 2,
+        behavior: "smooth",
+      });
+    }
+
+    playPauseButton.textContent = playing ? "⏸" : "▶";
+    status.textContent = playing ? "● Playing" : "❚❚ Paused";
+    player.classList.toggle("paused", !playing);
+  }
+
+  function showToast(message) {
+    toastElement.textContent = message;
+    toastElement.classList.add("on");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      toastElement.classList.remove("on");
+    }, 1600);
+  }
+
+  function openPlayer() {
+    playerOpen = true;
+    playing = true;
+    position = 0;
+    player.classList.add("on");
+    screen.classList.add("player-open");
+    lyricsBox.scrollTop = 0;
+    renderPlayer();
+    input.blur();
+  }
+
+  function closePlayer() {
+    playerOpen = false;
+    playing = false;
+    player.classList.remove("on");
+    screen.classList.remove("player-open");
+    addLine("lyro exited.", "m");
+    input.focus({ preventScroll: true });
+  }
+
+  function copyLyrics() {
+    var text = lyrics
+      .map(function (lyric) {
+        return lyric[1];
+      })
+      .join("\n");
+
+    try {
+      navigator.clipboard.writeText(text).then(
+        function () {
+          showToast("Lyrics copied");
+        },
+        function () {
+          showToast("Copy blocked by browser");
+        },
+      );
+    } catch (error) {
+      showToast("Copy blocked by browser");
+    }
+  }
+
+  function handlePlayerAction(action) {
+    if (action === "pp") {
+      playing = !playing;
+    } else if (action === "prev") {
+      position = 0;
+    } else if (action === "next") {
+      position = 0;
+      showToast("Demo has one track");
+    } else if (action === "left") {
+      position = Math.max(0, position - 10);
+    } else if (action === "right") {
+      position = Math.min(duration - 1, position + 10);
+    } else if (action === "up" || action === "down") {
+      manualScrollUntil = Date.now() + 4000;
+      lyricsBox.scrollBy({
+        top: (action === "up" ? -1 : 1) * 48,
+        behavior: "smooth",
+      });
+    } else if (action === "copy") {
+      copyLyrics();
+    } else if (action === "quit") {
+      closePlayer();
+      return;
+    }
+
+    renderPlayer();
+  }
+
+  function seekFromPointer(event) {
+    var bounds = progress.getBoundingClientRect();
+    position = Math.max(
+      0,
+      Math.min(
+        duration,
+        ((event.clientX - bounds.left) / bounds.width) * duration,
+      ),
+    );
+    renderPlayer();
+  }
+
+  // Pointer, keyboard, and button handlers drive the interactive demo.
+  progress.addEventListener("pointerdown", function (event) {
+    if (event.button !== 0) {
+      return;
+    }
+
+    seekInProgress = true;
+    progress.setPointerCapture(event.pointerId);
+    seekFromPointer(event);
   });
-  pb.addEventListener('pointermove', function (e) {
-    if (seeking) seekFromPointer(e);
+
+  progress.addEventListener("pointermove", function (event) {
+    if (seekInProgress) {
+      seekFromPointer(event);
+    }
   });
-  pb.addEventListener('pointerup', function () { seeking = false });
-  pb.addEventListener('pointercancel', function () { seeking = false });
-  window.addEventListener('keydown', function (e) {
-    if (!tuiOn) return;
-    var map = { ' ': 'pp', 'ArrowLeft': 'left', 'ArrowRight': 'right', 'ArrowUp': 'up', 'ArrowDown': 'down', c: 'copy', q: 'quit', Escape: 'quit' };
-    var k = map[e.key]; if (!k || e.metaKey || e.ctrlKey) return;
-    e.preventDefault(); act(k)
+
+  progress.addEventListener("pointerup", function () {
+    seekInProgress = false;
   });
-  tui.addEventListener('click', function (e) { var b = e.target.closest('[data-k]'); if (b) act(b.dataset.k) });
-  inp.addEventListener('keydown', function (e) {
-    if (e.key === 'Enter') { var v = inp.value; inp.value = ''; run(v) }
-    else if (e.key === 'ArrowUp' && hist.length) { e.preventDefault(); hi = Math.max(0, hi - 1); inp.value = hist[hi] }
-    else if (e.key === 'ArrowDown' && hist.length) { e.preventDefault(); hi = Math.min(hist.length, hi + 1); inp.value = hist[hi] || '' }
+
+  progress.addEventListener("pointercancel", function () {
+    seekInProgress = false;
   });
-  sh.addEventListener('click', function (e) { var b = e.target.closest('[data-c]'); if (b) { run(b.dataset.c) } else if (!tuiOn) { inp.focus({ preventScroll: true }) } });
-  document.getElementById('copy').addEventListener('click', function () {
-    var b = this, t = 'go build ./cmd/lyro\n./lyro "https://music.youtube.com/watch?v=…"';
-    try { navigator.clipboard.writeText(t).then(function () { b.textContent = 'Copied' }, function () { b.textContent = 'Blocked' }) } catch (e) { b.textContent = 'Blocked' }
-    setTimeout(function () { b.textContent = 'Copy' }, 1500)
+
+  window.addEventListener("keydown", function (event) {
+    if (!playerOpen) {
+      return;
+    }
+
+    var keyActions = {
+      " ": "pp",
+      ArrowLeft: "left",
+      ArrowRight: "right",
+      ArrowUp: "up",
+      ArrowDown: "down",
+      c: "copy",
+      q: "quit",
+      Escape: "quit",
+    };
+    var action = keyActions[event.key];
+
+    if (!action || event.metaKey || event.ctrlKey) {
+      return;
+    }
+
+    event.preventDefault();
+    handlePlayerAction(action);
   });
-  banner();
+
+  player.addEventListener("click", function (event) {
+    var button = event.target.closest("[data-k]");
+    if (button) {
+      handlePlayerAction(button.dataset.k);
+    }
+  });
+
+  input.addEventListener("keydown", function (event) {
+    if (event.key === "Enter") {
+      var command = input.value;
+      input.value = "";
+      runCommand(command);
+    } else if (event.key === "ArrowUp" && commandHistory.length) {
+      event.preventDefault();
+      historyIndex = Math.max(0, historyIndex - 1);
+      input.value = commandHistory[historyIndex];
+    } else if (event.key === "ArrowDown" && commandHistory.length) {
+      event.preventDefault();
+      historyIndex = Math.min(commandHistory.length, historyIndex + 1);
+      input.value = commandHistory[historyIndex] || "";
+    }
+  });
+
+  shell.addEventListener("click", function (event) {
+    var commandButton = event.target.closest("[data-c]");
+    if (commandButton) {
+      runCommand(commandButton.dataset.c);
+    } else if (!playerOpen) {
+      input.focus({ preventScroll: true });
+    }
+  });
+
+  installCopyButton.addEventListener("click", function () {
+    var button = this;
+    var commands =
+      'go build ./cmd/lyro\n./lyro "https://music.youtube.com/watch?v=…"';
+
+    try {
+      navigator.clipboard.writeText(commands).then(
+        function () {
+          button.textContent = "Copied";
+        },
+        function () {
+          button.textContent = "Blocked";
+        },
+      );
+    } catch (error) {
+      button.textContent = "Blocked";
+    }
+
+    setTimeout(function () {
+      button.textContent = "Copy";
+    }, 1500);
+  });
+
+  window.setInterval(function () {
+    if (playerOpen && playing) {
+      position += 0.25;
+      if (position >= duration) {
+        position = 0;
+      }
+      renderPlayer();
+    }
+  }, 250);
+
+  // Set up the static demo content before accepting shell input.
+  initializeLyrics();
+  initializeEqualizer();
+  printBanner();
 })();
