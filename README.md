@@ -34,7 +34,6 @@ The project is being developed incrementally, with lyrics lookup and an interact
 - Queue Management — Add, remove, and manage tracks.
 - Volume Control — Adjust playback volume.
 - Synchronized Lyrics — Display lyrics in sync with playback.
-- Karaoke Mode — Highlight lyrics as the song progresses.
 
 ## Tech Stack
 
