@@ -22,21 +22,27 @@
 
   <main class="hero">
     <section>
-      <div class="ver"><i></i>v0.1.0 · built with Go</div>
+      <div class="ver"><i></i>v0.1.0 · prebuilt binaries available</div>
       <h1>Lyrics. Music. In your <span class="title-accent">terminal.</span></h1>
       <p class="sub">Paste a YouTube Music link and Lyro finds the song, matches its lyrics, and lets you read them
         without leaving the command line.</p>
+      <div class="download-row">
+        <a class="download-link" href="https://github.com/0x404Arch/Lyro/releases/latest">Download Lyro <span
+            aria-hidden="true">→</span></a>
+        <span class="download-meta">macOS · Linux · Windows · amd64 · arm64</span>
+      </div>
       <div class="install" id="install">
-        <pre><span class="p">$ </span>go build ./cmd/lyro
-<span class="p">$ </span>./lyro <span class="c">"https://music.youtube.com/watch?v=…"</span></pre>
+        <pre><span class="p">$ </span>go install github.com/0x404Arch/lyro/cmd/lyro@latest</pre>
         <button id="copy" type="button">Copy</button>
       </div>
-      <p class="note">Needs Go 1.24+. No external tools or Google API key required. Lyrics lookup is next; the
-        player is planned after that.</p>
-      <p class="demo-prompt">Try the interactive demo <span class="demo-arrow" aria-hidden="true">→</span></p>
+      <p class="install-caption">Go install option for developers; prebuilt downloads above do not require Go.</p>
+      <p class="note">Lyrics lookup requires a Genius token in <code>GENIUS_TOKEN</code>. No Google API key, Python, or
+        yt-dlp executable required. Music playback is not implemented yet.</p>
+      <p class="demo-prompt">Explore the interactive terminal preview <span class="demo-arrow"
+          aria-hidden="true">→</span></p>
     </section>
 
-    <section id="try" aria-label="Interactive Lyro terminal demo">
+    <section id="try" aria-label="Interactive Lyro terminal preview; playback is a mockup">
       <div class="term">
         <div class="bar"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i
             style="background:#28c840"></i><span>lyro.zsh</span></div>
@@ -103,7 +109,7 @@
       <article class="feature" data-step="01">
         <span class="feature-kicker">DROP A LINK</span>
         <h2>Start with a song.</h2>
-        <p>Paste a YouTube Music URL. No extra tools or API key needed.</p>
+        <p>Paste a YouTube or YouTube Music URL. No yt-dlp executable needed.</p>
       </article>
       <article class="feature" data-step="02">
         <span class="feature-kicker">FIND THE WORDS</span>

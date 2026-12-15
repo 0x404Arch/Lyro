@@ -397,8 +397,7 @@
 
   installCopyButton.addEventListener("click", function () {
     var button = this;
-    var commands =
-      'go build ./cmd/lyro\n./lyro "https://music.youtube.com/watch?v=…"';
+    var commands = "go install github.com/0x404Arch/lyro/cmd/lyro@latest";
 
     try {
       navigator.clipboard.writeText(commands).then(

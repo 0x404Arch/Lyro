@@ -79,13 +79,54 @@ Music playback is not implemented yet.
 
 ### Requirements
 
-- Go 1.24 or newer.
-- A Genius client access token in `GENIUS_TOKEN`.
+- A Genius client access token in `GENIUS_TOKEN` to look up lyrics.
+- Go 1.24.5 or newer only if installing with `go install` or building from source.
 
 > Lyro does **not** use the YouTube Data API and does **not** require a Google API key, Python, or the `yt-dlp` executable. Metadata is read through the [`yt-dlp-go`](https://github.com/0x404Arch/yt-dlp-go) library, which talks to YouTube's player API directly.
 
 The Genius token is used only for the search API request. Lyro fetches the
 matched song page to read the full lyrics and never sends the token to that page.
+
+### Install a prebuilt binary
+
+Download a release archive for your operating system and CPU architecture from
+the [latest Lyro release](https://github.com/0x404Arch/Lyro/releases/latest).
+Releases are provided for macOS, Linux, and Windows on `amd64` and `arm64`.
+These binaries run without installing Go.
+
+On macOS or Linux, set `VERSION`, `OS`, and `ARCH` to match the release you want,
+then download and install it in `~/.local/bin`:
+
+```bash
+VERSION=0.1.0
+OS=darwin # use linux for Linux
+ARCH=arm64 # use amd64 for Intel/AMD
+curl -fL -o lyro.tar.gz \
+  "https://github.com/0x404Arch/Lyro/releases/download/v${VERSION}/lyro_${VERSION}_${OS}_${ARCH}.tar.gz"
+tar -xzf lyro.tar.gz
+mkdir -p "$HOME/.local/bin"
+install -m 755 lyro "$HOME/.local/bin/lyro"
+```
+
+Ensure `~/.local/bin` is on your `PATH`. On Windows, download the matching
+`lyro_VERSION_windows_ARCH.zip` from the release page, extract it, and place
+`lyro.exe` in a directory on your `PATH`.
+
+To upgrade, install a newer release the same way, replacing the existing binary.
+To uninstall, remove `~/.local/bin/lyro` on macOS/Linux, or delete `lyro.exe`
+from the directory where you installed it on Windows.
+
+### Install with Go
+
+Go developers can install the latest version with:
+
+```bash
+go install github.com/0x404Arch/lyro/cmd/lyro@latest
+```
+
+This requires Go 1.24.5 or newer and places `lyro` in `$(go env GOBIN)` or
+`$(go env GOPATH)/bin`. To upgrade, run the command again; to uninstall, remove
+the `lyro` executable from that directory.
 
 ### Configure credentials
 
