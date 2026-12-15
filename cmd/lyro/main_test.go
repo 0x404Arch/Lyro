@@ -1,27 +1,61 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
 
-func TestNewResolverDoesNotRequireYouTubeAPIKey(t *testing.T) {
-	t.Setenv("YOUTUBE_API_KEY", "")
+	"github.com/0x404Arch/lyro/internal/infrastructure/config"
+)
 
-	resolver, err := newResolver()
+func TestNewTUIDoesNotRequireTokenUntilLookup(t *testing.T) {
+	t.Setenv("GENIUS_TOKEN", "")
+
+	ui, err := newTUI()
 	if err != nil {
-		t.Fatalf("newResolver() unexpected error: %v", err)
+		t.Fatalf("newTUI() unexpected error: %v", err)
 	}
-	if resolver == nil {
-		t.Fatal("newResolver() resolver = nil, want a usable resolver")
+	if ui == nil {
+		t.Fatal("newTUI() = nil, want an interactive interface")
 	}
 }
 
-func TestNewResolverIgnoresLegacyYouTubeAPIKey(t *testing.T) {
+func TestNewLookupRequiresGeniusToken(t *testing.T) {
+	t.Setenv("GENIUS_TOKEN", "")
+
+	lookup, err := newLookup()
+	if err == nil {
+		t.Fatal("newLookup() error = nil, want a missing-token error")
+	}
+	if lookup != nil {
+		t.Fatalf("newLookup() lookup = %+v, want nil", lookup)
+	}
+	if !strings.Contains(err.Error(), config.ErrMissingGeniusToken.Error()) {
+		t.Fatalf("newLookup() error = %q, want it to mention %q", err, config.ErrMissingGeniusToken)
+	}
+}
+
+func TestNewLookupDoesNotRequireYouTubeAPIKey(t *testing.T) {
+	t.Setenv("GENIUS_TOKEN", "test-token")
+	t.Setenv("YOUTUBE_API_KEY", "")
+
+	lookup, err := newLookup()
+	if err != nil {
+		t.Fatalf("newLookup() unexpected error: %v", err)
+	}
+	if lookup == nil {
+		t.Fatal("newLookup() lookup = nil, want a usable lookup")
+	}
+}
+
+func TestNewLookupIgnoresLegacyYouTubeAPIKey(t *testing.T) {
+	t.Setenv("GENIUS_TOKEN", "test-token")
 	t.Setenv("YOUTUBE_API_KEY", "legacy-api-key")
 
-	resolver, err := newResolver()
+	lookup, err := newLookup()
 	if err != nil {
-		t.Fatalf("newResolver() unexpected error: %v", err)
+		t.Fatalf("newLookup() unexpected error: %v", err)
 	}
-	if resolver == nil {
-		t.Fatal("newResolver() resolver = nil, want a usable resolver")
+	if lookup == nil {
+		t.Fatal("newLookup() lookup = nil, want a usable lookup")
 	}
 }
