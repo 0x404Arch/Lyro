@@ -29,17 +29,19 @@
       <div class="download-row">
         <a class="download-link" href="https://github.com/0x404Arch/Lyro/releases/latest">Download Lyro <span
             aria-hidden="true">→</span></a>
-        <span class="download-meta">macOS · Linux · Windows · amd64 · arm64</span>
+        <span class="download-meta">macOS · Linux · Windows <i aria-hidden="true"></i> Intel · ARM</span>
       </div>
-      <div class="install" id="install">
-        <pre><span class="p">$ </span>go install github.com/0x404Arch/lyro/cmd/lyro@latest</pre>
-        <button id="copy" type="button">Copy</button>
-      </div>
-      <p class="install-caption">Go install option for developers; prebuilt downloads above do not require Go.</p>
-      <p class="note">Lyrics lookup requires a Genius token in <code>GENIUS_TOKEN</code>. No Google API key, Python, or
-        yt-dlp executable required. Music playback is not implemented yet.</p>
-      <p class="demo-prompt">Explore the interactive terminal preview <span class="demo-arrow"
-          aria-hidden="true">→</span></p>
+      <details class="go-option">
+        <summary>Prefer to install with Go?</summary>
+        <div class="install" id="install">
+          <pre><span class="p">$ </span>go install github.com/0x404Arch/lyro/cmd/lyro@latest</pre>
+          <button id="copy" type="button">Copy</button>
+        </div>
+      </details>
+      <p class="note"><span class="note-dot" aria-hidden="true"></span><span>Lyrics lookup needs
+          <code>GENIUS_TOKEN</code>. Playback is in development.</span></p>
+      <a class="demo-prompt" href="#try">Explore the terminal preview <span class="demo-arrow"
+          aria-hidden="true">→</span></a>
     </section>
 
     <section id="try" aria-label="Interactive Lyro terminal preview; playback is a mockup">
