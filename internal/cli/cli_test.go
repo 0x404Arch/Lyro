@@ -8,11 +8,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/0x404Arch/lyro/internal/application"
 	"github.com/0x404Arch/lyro/internal/domain"
 	"github.com/0x404Arch/lyro/internal/logging"
 )
 
 const testVideoID = "dQw4w9WgXcQ"
+
+const (
+	defaultLyrics            = "First line\nSecond line"
+	defaultResultOutput      = "Title: Test Title\nChannel: Test Channel\nDuration: 3:33\nVideo ID: " + testVideoID + "\nSource: genius\n\n" + defaultLyrics + "\n"
+	defaultResultOutputNoSrc = "Title: Test Title\nChannel: Test Channel\nDuration: 3:33\nVideo ID: " + testVideoID + "\n\n" + defaultLyrics + "\n"
+)
 
 type commandResult struct {
 	code   int
@@ -20,38 +27,68 @@ type commandResult struct {
 	stderr string
 }
 
-type fakeResolver struct {
-	song    domain.Song
+type fakeLookup struct {
+	result  application.LookupResult
 	err     error
 	calls   int
 	lastURL string
 	ctx     context.Context
 }
 
-func (f *fakeResolver) Resolve(ctx context.Context, rawURL string) (domain.Song, error) {
+func (f *fakeLookup) Lookup(ctx context.Context, rawURL string) (application.LookupResult, error) {
 	f.calls++
 	f.lastURL = rawURL
 	f.ctx = ctx
 	if f.err != nil {
-		return domain.Song{}, f.err
+		return application.LookupResult{}, f.err
 	}
 
-	return f.song, nil
+	return f.result, nil
 }
 
 type countingFactory struct {
-	calls    int
-	resolver SongResolver
-	err      error
+	calls  int
+	lookup SongLookup
+	err    error
 }
 
-func (f *countingFactory) build() (SongResolver, error) {
+func (f *countingFactory) build() (SongLookup, error) {
 	f.calls++
 	if f.err != nil {
 		return nil, f.err
 	}
 
-	return f.resolver, nil
+	return f.lookup, nil
+}
+
+type fakeTUI struct {
+	calls   int
+	lastURL string
+	ctx     context.Context
+	err     error
+}
+
+func (f *fakeTUI) Run(ctx context.Context, initialURL string) error {
+	f.calls++
+	f.lastURL = initialURL
+	f.ctx = ctx
+
+	return f.err
+}
+
+type tuiFactory struct {
+	calls int
+	tui   TUI
+	err   error
+}
+
+func (f *tuiFactory) build() (TUI, error) {
+	f.calls++
+	if f.err != nil {
+		return nil, f.err
+	}
+
+	return f.tui, nil
 }
 
 func defaultSong() domain.Song {
@@ -63,11 +100,18 @@ func defaultSong() domain.Song {
 	}
 }
 
-func factoryFor(resolver SongResolver) ResolverFactory {
-	return func() (SongResolver, error) { return resolver, nil }
+func defaultResult() application.LookupResult {
+	return application.LookupResult{
+		Song:   defaultSong(),
+		Lyrics: domain.Lyrics{Text: defaultLyrics, Source: "genius"},
+	}
 }
 
-func runCommand(t *testing.T, logLevel string, factory ResolverFactory, args ...string) commandResult {
+func factoryFor(lookup SongLookup) LookupFactory {
+	return func() (SongLookup, error) { return lookup, nil }
+}
+
+func runCommand(t *testing.T, logLevel string, factory LookupFactory, args ...string) commandResult {
 	t.Helper()
 
 	t.Setenv(logging.EnvLogLevel, logLevel)
@@ -85,46 +129,61 @@ func runCommand(t *testing.T, logLevel string, factory ResolverFactory, args ...
 func run(t *testing.T, logLevel string, args ...string) commandResult {
 	t.Helper()
 
-	return runCommand(t, logLevel, factoryFor(&fakeResolver{song: defaultSong()}), args...)
+	return runCommand(t, logLevel, factoryFor(&fakeLookup{result: defaultResult()}), args...)
+}
+
+func runWithOptions(t *testing.T, logLevel string, opts Options, args ...string) commandResult {
+	t.Helper()
+
+	t.Setenv(logging.EnvLogLevel, logLevel)
+
+	var stdout, stderr bytes.Buffer
+	code := RunWithOptions(context.Background(), args, opts, &stdout, &stderr)
+
+	return commandResult{
+		code:   code,
+		stdout: stdout.String(),
+		stderr: stderr.String(),
+	}
 }
 
 func TestRun(t *testing.T) {
-	successStdout := "Title: Test Title\nChannel: Test Channel\nDuration: 3:33\nVideo ID: " + testVideoID + "\n"
+	successStdout := defaultResultOutput
 
 	tests := []struct {
-		name              string
-		args              []string
-		wantCode          int
-		wantStdout        string
-		wantStderr        []string
-		forbidden         []string
-		wantFactoryCalls  int
-		wantResolverCalls int
+		name            string
+		args            []string
+		wantCode        int
+		wantStdout      string
+		wantStderr      []string
+		forbidden       []string
+		wantFactoryCall int
+		wantLookupCalls int
 	}{
 		{
-			name:              "youtube watch URL",
-			args:              []string{"https://www.youtube.com/watch?v=" + testVideoID},
-			wantCode:          exitOK,
-			wantStdout:        successStdout,
-			wantFactoryCalls:  1,
-			wantResolverCalls: 1,
+			name:            "youtube watch URL",
+			args:            []string{"https://www.youtube.com/watch?v=" + testVideoID},
+			wantCode:        exitOK,
+			wantStdout:      successStdout,
+			wantFactoryCall: 1,
+			wantLookupCalls: 1,
 		},
 		{
-			name:              "youtube music URL with tracking parameters",
-			args:              []string{"https://music.youtube.com/watch?v=" + testVideoID + "&list=RD123&si=tracking-token"},
-			wantCode:          exitOK,
-			wantStdout:        successStdout,
-			forbidden:         []string{"tracking-token"},
-			wantFactoryCalls:  1,
-			wantResolverCalls: 1,
+			name:            "youtube music URL with tracking parameters",
+			args:            []string{"https://music.youtube.com/watch?v=" + testVideoID + "&list=RD123&si=tracking-token"},
+			wantCode:        exitOK,
+			wantStdout:      successStdout,
+			forbidden:       []string{"tracking-token"},
+			wantFactoryCall: 1,
+			wantLookupCalls: 1,
 		},
 		{
-			name:              "youtu.be short link",
-			args:              []string{"https://youtu.be/" + testVideoID + "?si=track&t=42"},
-			wantCode:          exitOK,
-			wantStdout:        successStdout,
-			wantFactoryCalls:  1,
-			wantResolverCalls: 1,
+			name:            "youtu.be short link",
+			args:            []string{"https://youtu.be/" + testVideoID + "?si=track&t=42"},
+			wantCode:        exitOK,
+			wantStdout:      successStdout,
+			wantFactoryCall: 1,
+			wantLookupCalls: 1,
 		},
 		{
 			name:     "no arguments",
@@ -209,8 +268,8 @@ func TestRun(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			resolver := &fakeResolver{song: defaultSong()}
-			factory := &countingFactory{resolver: resolver}
+			lookup := &fakeLookup{result: defaultResult()}
+			factory := &countingFactory{lookup: lookup}
 
 			got := runCommand(t, "", factory.build, tt.args...)
 
@@ -236,20 +295,20 @@ func TestRun(t *testing.T) {
 					t.Errorf("output leaks %q: stdout %q, stderr %q", forbidden, got.stdout, got.stderr)
 				}
 			}
-			if factory.calls != tt.wantFactoryCalls {
-				t.Errorf("factory calls = %d, want %d", factory.calls, tt.wantFactoryCalls)
+			if factory.calls != tt.wantFactoryCall {
+				t.Errorf("factory calls = %d, want %d", factory.calls, tt.wantFactoryCall)
 			}
-			if resolver.calls != tt.wantResolverCalls {
-				t.Errorf("resolver calls = %d, want %d", resolver.calls, tt.wantResolverCalls)
+			if lookup.calls != tt.wantLookupCalls {
+				t.Errorf("lookup calls = %d, want %d", lookup.calls, tt.wantLookupCalls)
 			}
-			if tt.wantResolverCalls > 0 && resolver.lastURL != tt.args[0] {
-				t.Errorf("resolver received URL %q, want %q", resolver.lastURL, tt.args[0])
+			if tt.wantLookupCalls > 0 && lookup.lastURL != tt.args[0] {
+				t.Errorf("lookup received URL %q, want %q", lookup.lastURL, tt.args[0])
 			}
 		})
 	}
 }
 
-func TestRunResolverFactoryFailure(t *testing.T) {
+func TestRunLookupFactoryFailure(t *testing.T) {
 	factory := &countingFactory{err: errors.New("configuration missing")}
 
 	got := runCommand(t, "", factory.build, "https://youtu.be/"+testVideoID)
@@ -260,7 +319,7 @@ func TestRunResolverFactoryFailure(t *testing.T) {
 	if got.stdout != "" {
 		t.Errorf("stdout = %q, want empty", got.stdout)
 	}
-	for _, want := range []string{"Error: resolve song: configuration missing"} {
+	for _, want := range []string{"Error: lookup song: configuration missing"} {
 		if !strings.Contains(got.stderr, want) {
 			t.Errorf("stderr = %q, want it to contain %q", got.stderr, want)
 		}
@@ -270,7 +329,7 @@ func TestRunResolverFactoryFailure(t *testing.T) {
 	}
 }
 
-func TestRunResolverFailures(t *testing.T) {
+func TestRunLookupFailures(t *testing.T) {
 	tests := []struct {
 		name    string
 		err     error
@@ -282,27 +341,42 @@ func TestRunResolverFailures(t *testing.T) {
 			wantMsg: "Error: no song found for that video",
 		},
 		{
+			name:    "video unavailable",
+			err:     errors.Join(errors.New("youtube song"), domain.ErrVideoUnavailable),
+			wantMsg: "Error: video is unavailable",
+		},
+		{
+			name:    "lyrics not found",
+			err:     errors.Join(errors.New("genius lyrics"), domain.ErrLyricsNotFound),
+			wantMsg: "Error: no lyrics found for that song",
+		},
+		{
+			name:    "ambiguous match",
+			err:     errors.Join(errors.New("genius lyrics"), domain.ErrAmbiguousSongMatch),
+			wantMsg: "Error: multiple songs matched; refusing to guess",
+		},
+		{
 			name:    "canceled",
-			err:     errors.Join(errors.New("resolve song"), context.Canceled),
-			wantMsg: "Error: song resolution canceled",
+			err:     errors.Join(errors.New("lookup song"), context.Canceled),
+			wantMsg: "Error: song lookup canceled",
 		},
 		{
 			name:    "deadline exceeded",
-			err:     errors.Join(errors.New("resolve song"), context.DeadlineExceeded),
-			wantMsg: "Error: song resolution timed out",
+			err:     errors.Join(errors.New("lookup song"), context.DeadlineExceeded),
+			wantMsg: "Error: song lookup timed out",
 		},
 		{
 			name:    "provider failure passes through",
-			err:     errors.New("youtube song: rate limited"),
-			wantMsg: "Error: youtube song: rate limited",
+			err:     errors.New("genius lyrics: rate limited"),
+			wantMsg: "Error: genius lyrics: rate limited",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			resolver := &fakeResolver{err: tt.err}
+			lookup := &fakeLookup{err: tt.err}
 
-			got := runCommand(t, "", factoryFor(resolver), "https://youtu.be/"+testVideoID)
+			got := runCommand(t, "", factoryFor(lookup), "https://youtu.be/"+testVideoID)
 
 			if got.code != exitFailure {
 				t.Fatalf("exit code = %d, want %d (stderr %q)", got.code, exitFailure, got.stderr)
@@ -316,8 +390,8 @@ func TestRunResolverFailures(t *testing.T) {
 			if strings.Contains(got.stderr, "Run 'lyro --help'") {
 				t.Errorf("runtime failure pointed at usage: %q", got.stderr)
 			}
-			if resolver.calls != 1 {
-				t.Errorf("resolver calls = %d, want 1", resolver.calls)
+			if lookup.calls != 1 {
+				t.Errorf("lookup calls = %d, want 1", lookup.calls)
 			}
 		})
 	}
@@ -337,7 +411,7 @@ func TestRunPrintsOptionalMetadata(t *testing.T) {
 				song.Album = "Test Album"
 				return song
 			}(),
-			want: "Title: Test Title\nArtist: Test Artist\nAlbum: Test Album\nChannel: Test Channel\nDuration: 3:33\nVideo ID: " + testVideoID + "\n",
+			want: "Title: Test Title\nArtist: Test Artist\nAlbum: Test Album\nChannel: Test Channel\nDuration: 3:33\nVideo ID: " + testVideoID + "\nSource: genius\n\n" + defaultLyrics + "\n",
 		},
 		{
 			name: "artist only",
@@ -346,7 +420,7 @@ func TestRunPrintsOptionalMetadata(t *testing.T) {
 				song.Artist = "Test Artist"
 				return song
 			}(),
-			want: "Title: Test Title\nArtist: Test Artist\nChannel: Test Channel\nDuration: 3:33\nVideo ID: " + testVideoID + "\n",
+			want: "Title: Test Title\nArtist: Test Artist\nChannel: Test Channel\nDuration: 3:33\nVideo ID: " + testVideoID + "\nSource: genius\n\n" + defaultLyrics + "\n",
 		},
 		{
 			name: "blank optional fields are omitted",
@@ -357,13 +431,18 @@ func TestRunPrintsOptionalMetadata(t *testing.T) {
 				song.Channel = "  \n"
 				return song
 			}(),
-			want: "Title: Test Title\nDuration: 3:33\nVideo ID: " + testVideoID + "\n",
+			want: "Title: Test Title\nDuration: 3:33\nVideo ID: " + testVideoID + "\nSource: genius\n\n" + defaultLyrics + "\n",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := runCommand(t, "", factoryFor(&fakeResolver{song: tt.song}), "https://youtu.be/"+testVideoID)
+			result := application.LookupResult{
+				Song:   tt.song,
+				Lyrics: domain.Lyrics{Text: defaultLyrics, Source: "genius"},
+			}
+
+			got := runCommand(t, "", factoryFor(&fakeLookup{result: result}), "https://youtu.be/"+testVideoID)
 
 			if got.code != exitOK {
 				t.Fatalf("exit code = %d, want %d (stderr %q)", got.code, exitOK, got.stderr)
@@ -372,6 +451,22 @@ func TestRunPrintsOptionalMetadata(t *testing.T) {
 				t.Errorf("stdout = %q, want %q", got.stdout, tt.want)
 			}
 		})
+	}
+}
+
+func TestRunPrintsLyricsWithoutSource(t *testing.T) {
+	result := application.LookupResult{
+		Song:   defaultSong(),
+		Lyrics: domain.Lyrics{Text: defaultLyrics},
+	}
+
+	got := runCommand(t, "", factoryFor(&fakeLookup{result: result}), "https://youtu.be/"+testVideoID)
+
+	if got.code != exitOK {
+		t.Fatalf("exit code = %d, want %d (stderr %q)", got.code, exitOK, got.stderr)
+	}
+	if got.stdout != defaultResultOutputNoSrc {
+		t.Errorf("stdout = %q, want %q", got.stdout, defaultResultOutputNoSrc)
 	}
 }
 
@@ -403,25 +498,25 @@ func TestFormatDuration(t *testing.T) {
 	}
 }
 
-func TestRunPassesContextToResolver(t *testing.T) {
+func TestRunPassesContextToLookup(t *testing.T) {
 	type ctxKey struct{}
 
 	t.Setenv(logging.EnvLogLevel, "")
 
-	resolver := &fakeResolver{song: defaultSong()}
+	lookup := &fakeLookup{result: defaultResult()}
 	ctx := context.WithValue(context.Background(), ctxKey{}, "marker")
 
 	var stdout, stderr bytes.Buffer
-	code := Run(ctx, []string{"https://youtu.be/" + testVideoID}, factoryFor(resolver), &stdout, &stderr)
+	code := Run(ctx, []string{"https://youtu.be/" + testVideoID}, factoryFor(lookup), &stdout, &stderr)
 
 	if code != exitOK {
 		t.Fatalf("exit code = %d, want %d (stderr %q)", code, exitOK, stderr.String())
 	}
-	if resolver.ctx != ctx {
-		t.Fatalf("resolver received a different context")
+	if lookup.ctx != ctx {
+		t.Fatalf("lookup received a different context")
 	}
-	if got := resolver.ctx.Value(ctxKey{}); got != "marker" {
-		t.Fatalf("resolver context value = %v, want marker", got)
+	if got := lookup.ctx.Value(ctxKey{}); got != "marker" {
+		t.Fatalf("lookup context value = %v, want marker", got)
 	}
 }
 
@@ -437,13 +532,13 @@ func TestRunMissingFactory(t *testing.T) {
 	if stdout.String() != "" {
 		t.Errorf("stdout = %q, want empty", stdout.String())
 	}
-	if !strings.Contains(stderr.String(), "resolver factory is not configured") {
+	if !strings.Contains(stderr.String(), "lookup factory is not configured") {
 		t.Errorf("stderr = %q, want it to mention the missing factory", stderr.String())
 	}
 }
 
-func TestRunFactoryReturnsNilResolver(t *testing.T) {
-	factory := func() (SongResolver, error) { return nil, nil }
+func TestRunFactoryReturnsNilLookup(t *testing.T) {
+	factory := func() (SongLookup, error) { return nil, nil }
 
 	got := runCommand(t, "", factory, "https://youtu.be/"+testVideoID)
 
@@ -453,8 +548,185 @@ func TestRunFactoryReturnsNilResolver(t *testing.T) {
 	if got.stdout != "" {
 		t.Errorf("stdout = %q, want empty", got.stdout)
 	}
-	if !strings.Contains(got.stderr, "resolver factory returned no resolver") {
-		t.Errorf("stderr = %q, want it to mention the nil resolver", got.stderr)
+	if !strings.Contains(got.stderr, "lookup factory returned no lookup") {
+		t.Errorf("stderr = %q, want it to mention the nil lookup", got.stderr)
+	}
+}
+
+func TestRunWithOptionsLaunchesTUIWithNoURL(t *testing.T) {
+	ui := &fakeTUI{}
+	factory := &tuiFactory{tui: ui}
+	lookupFactory := &countingFactory{lookup: &fakeLookup{result: defaultResult()}}
+
+	got := runWithOptions(t, "", Options{
+		Lookup:      lookupFactory.build,
+		NewTUI:      factory.build,
+		Interactive: true,
+	})
+
+	if got.code != exitOK {
+		t.Fatalf("exit code = %d, want %d (stderr %q)", got.code, exitOK, got.stderr)
+	}
+	if got.stdout != "" {
+		t.Errorf("stdout = %q, want empty for interactive output", got.stdout)
+	}
+	if factory.calls != 1 {
+		t.Errorf("TUI factory calls = %d, want 1", factory.calls)
+	}
+	if ui.calls != 1 {
+		t.Errorf("TUI Run calls = %d, want 1", ui.calls)
+	}
+	if ui.lastURL != "" {
+		t.Errorf("TUI initial URL = %q, want empty", ui.lastURL)
+	}
+	if lookupFactory.calls != 0 {
+		t.Errorf("lookup factory calls = %d, want 0; the TUI owns lookup construction", lookupFactory.calls)
+	}
+}
+
+func TestRunWithOptionsLaunchesTUIWithURL(t *testing.T) {
+	rawURL := "https://music.youtube.com/watch?v=" + testVideoID + "&si=tracking-token"
+	ui := &fakeTUI{}
+	factory := &tuiFactory{tui: ui}
+	lookupFactory := &countingFactory{lookup: &fakeLookup{result: defaultResult()}}
+
+	got := runWithOptions(t, "", Options{
+		Lookup:      lookupFactory.build,
+		NewTUI:      factory.build,
+		Interactive: true,
+	}, rawURL)
+
+	if got.code != exitOK {
+		t.Fatalf("exit code = %d, want %d (stderr %q)", got.code, exitOK, got.stderr)
+	}
+	if ui.lastURL != rawURL {
+		t.Errorf("TUI initial URL = %q, want %q", ui.lastURL, rawURL)
+	}
+	if lookupFactory.calls != 0 {
+		t.Errorf("lookup factory calls = %d, want 0", lookupFactory.calls)
+	}
+	for _, forbidden := range []string{rawURL, "tracking-token"} {
+		if strings.Contains(got.stdout+got.stderr, forbidden) {
+			t.Errorf("interactive launch leaked %q: stdout %q, stderr %q", forbidden, got.stdout, got.stderr)
+		}
+	}
+}
+
+func TestRunWithOptionsNoURLWithoutTUI(t *testing.T) {
+	ui := &fakeTUI{}
+	factory := &tuiFactory{tui: ui}
+
+	got := runWithOptions(t, "", Options{
+		Lookup:      factoryFor(&fakeLookup{result: defaultResult()}),
+		NewTUI:      factory.build,
+		Interactive: false,
+	})
+
+	if got.code != exitUsage {
+		t.Fatalf("exit code = %d, want %d", got.code, exitUsage)
+	}
+	if !strings.Contains(got.stderr, "expected a YouTube or YouTube Music URL") {
+		t.Errorf("stderr = %q, want a usage message", got.stderr)
+	}
+	if factory.calls != 0 || ui.calls != 0 {
+		t.Errorf("TUI was launched without an interactive terminal")
+	}
+}
+
+func TestRunWithOptionsNoTUIFlagFallsBackToPlainText(t *testing.T) {
+	ui := &fakeTUI{}
+	tuiFactory := &tuiFactory{tui: ui}
+	lookup := &fakeLookup{result: defaultResult()}
+
+	got := runWithOptions(t, "", Options{
+		Lookup:      factoryFor(lookup),
+		NewTUI:      tuiFactory.build,
+		Interactive: true,
+	}, "--no-tui", "https://youtu.be/"+testVideoID)
+
+	if got.code != exitOK {
+		t.Fatalf("exit code = %d, want %d (stderr %q)", got.code, exitOK, got.stderr)
+	}
+	if got.stdout != defaultResultOutput {
+		t.Errorf("stdout = %q, want %q", got.stdout, defaultResultOutput)
+	}
+	if tuiFactory.calls != 0 || ui.calls != 0 {
+		t.Errorf("TUI launched despite --no-tui")
+	}
+	if lookup.calls != 1 {
+		t.Errorf("lookup calls = %d, want 1", lookup.calls)
+	}
+}
+
+func TestRunWithOptionsInvalidURLDoesNotLaunchTUI(t *testing.T) {
+	ui := &fakeTUI{}
+	factory := &tuiFactory{tui: ui}
+
+	got := runWithOptions(t, "", Options{
+		Lookup:      factoryFor(&fakeLookup{result: defaultResult()}),
+		NewTUI:      factory.build,
+		Interactive: true,
+	}, "not-a-url")
+
+	if got.code != exitUsage {
+		t.Fatalf("exit code = %d, want %d", got.code, exitUsage)
+	}
+	if !strings.Contains(got.stderr, "Error: invalid YouTube URL") {
+		t.Errorf("stderr = %q, want a URL usage error", got.stderr)
+	}
+	if factory.calls != 0 || ui.calls != 0 {
+		t.Errorf("TUI launched for an invalid URL")
+	}
+}
+
+func TestRunWithOptionsTUIFactoryFailure(t *testing.T) {
+	factory := &tuiFactory{err: errors.New("configuration missing")}
+
+	got := runWithOptions(t, "", Options{
+		Lookup:      factoryFor(&fakeLookup{result: defaultResult()}),
+		NewTUI:      factory.build,
+		Interactive: true,
+	}, "https://youtu.be/"+testVideoID)
+
+	if got.code != exitFailure {
+		t.Fatalf("exit code = %d, want %d", got.code, exitFailure)
+	}
+	if !strings.Contains(got.stderr, "Error: open tui: configuration missing") {
+		t.Errorf("stderr = %q, want the TUI factory failure", got.stderr)
+	}
+}
+
+func TestRunWithOptionsTUIError(t *testing.T) {
+	factory := &tuiFactory{tui: &fakeTUI{err: errors.New("terminal unavailable")}}
+
+	got := runWithOptions(t, "", Options{
+		Lookup:      factoryFor(&fakeLookup{result: defaultResult()}),
+		NewTUI:      factory.build,
+		Interactive: true,
+	}, "https://youtu.be/"+testVideoID)
+
+	if got.code != exitFailure {
+		t.Fatalf("exit code = %d, want %d", got.code, exitFailure)
+	}
+	if !strings.Contains(got.stderr, "Error: open tui: terminal unavailable") {
+		t.Errorf("stderr = %q, want the TUI runtime failure", got.stderr)
+	}
+}
+
+func TestRunWithOptionsTUIFactoryReturnsNil(t *testing.T) {
+	factory := func() (TUI, error) { return nil, nil }
+
+	got := runWithOptions(t, "", Options{
+		Lookup:      factoryFor(&fakeLookup{result: defaultResult()}),
+		NewTUI:      factory,
+		Interactive: true,
+	}, "https://youtu.be/"+testVideoID)
+
+	if got.code != exitFailure {
+		t.Fatalf("exit code = %d, want %d", got.code, exitFailure)
+	}
+	if !strings.Contains(got.stderr, "tui factory returned no tui") {
+		t.Errorf("stderr = %q, want the nil TUI error", got.stderr)
 	}
 }
 
@@ -472,10 +744,13 @@ func TestRunHelp(t *testing.T) {
 			help := strings.Join(strings.Fields(got.stdout), " ")
 			for _, want := range []string{
 				"Usage:",
-				"lyro <youtube-music-url>",
+				"lyro [youtube-music-url]",
 				"lyro https://music.youtube.com/watch?v=" + testVideoID,
-				"yt-dlp",
-				"Lyrics lookup arrives in a later milestone",
+				"interactive URL prompt",
+				"--no-tui",
+				"YouTube metadata provider",
+				"Genius",
+				"lyrics",
 			} {
 				if !strings.Contains(help, want) {
 					t.Errorf("help output does not contain %q:\n%s", want, got.stdout)
@@ -512,23 +787,67 @@ func TestWriteSongSanitizesControlCharacters(t *testing.T) {
 	}
 }
 
+func TestWriteResultSanitizesLyricsControls(t *testing.T) {
+	t.Parallel()
+
+	result := application.LookupResult{
+		Song: defaultSong(),
+		Lyrics: domain.Lyrics{
+			Text:   "Title\x1b[31m\nSecond\x00 line\r\n\n\nThird\tline",
+			Source: "genius",
+		},
+	}
+
+	var stdout bytes.Buffer
+	if err := writeResult(&stdout, result); err != nil {
+		t.Fatalf("writeResult() unexpected error: %v", err)
+	}
+
+	got := stdout.String()
+	for _, forbidden := range []string{"\x1b", "\x00", "\r"} {
+		if strings.Contains(got, forbidden) {
+			t.Errorf("writeResult() output contains control sequence %q: %q", forbidden, got)
+		}
+	}
+
+	want := "Title: Test Title\nChannel: Test Channel\nDuration: 3:33\nVideo ID: " + testVideoID +
+		"\nSource: genius\n\nTitle[31m\nSecond line\n\n\nThird line\n"
+	if got != want {
+		t.Errorf("writeResult() = %q, want %q", got, want)
+	}
+}
+
+func TestWriteResultSkipsEmptyLyrics(t *testing.T) {
+	t.Parallel()
+
+	var stdout bytes.Buffer
+	if err := writeResult(&stdout, application.LookupResult{Song: defaultSong()}); err != nil {
+		t.Fatalf("writeResult() unexpected error: %v", err)
+	}
+
+	want := "Title: Test Title\nChannel: Test Channel\nDuration: 3:33\nVideo ID: " + testVideoID + "\n"
+	if stdout.String() != want {
+		t.Errorf("writeResult() = %q, want %q", stdout.String(), want)
+	}
+}
+
 func TestRunLogsOperationalDetails(t *testing.T) {
 	rawURL := "https://music.youtube.com/watch?v=" + testVideoID + "&si=tracking-token"
-	resolver := &fakeResolver{song: defaultSong()}
-	got := runCommand(t, "info", factoryFor(resolver), rawURL)
+	lookup := &fakeLookup{result: defaultResult()}
+	got := runCommand(t, "info", factoryFor(lookup), rawURL)
 
 	if got.code != exitOK {
 		t.Fatalf("exit code = %d, want %d (stderr %q)", got.code, exitOK, got.stderr)
 	}
-	if want := "Title: Test Title\nChannel: Test Channel\nDuration: 3:33\nVideo ID: " + testVideoID + "\n"; got.stdout != want {
-		t.Errorf("stdout = %q, want %q", got.stdout, want)
+	if got.stdout != defaultResultOutput {
+		t.Errorf("stdout = %q, want %q", got.stdout, defaultResultOutput)
 	}
-	for _, want := range []string{"song resolved", "video_id=" + testVideoID} {
+	for _, want := range []string{"song resolved", "video_id=" + testVideoID, "lyrics retrieved", "source=genius"} {
 		if !strings.Contains(got.stderr, want) {
 			t.Errorf("stderr = %q, want it to contain %q", got.stderr, want)
 		}
 	}
-	for _, forbidden := range []string{rawURL, "tracking-token", "music.youtube.com", "Test Title"} {
+	for _, forbidden := range []string{rawURL, "tracking-token", "music.youtube.com", "Test Title", "First line"} {
 		if strings.Contains(got.stderr, forbidden) {
 			t.Errorf("logs leak %q: %q", forbidden, got.stderr)
 		}
@@ -566,7 +885,7 @@ func TestRunDebugLogsFailureWithoutLeakingURL(t *testing.T) {
 }
 
 func TestRunInvalidLogLevel(t *testing.T) {
-	factory := &countingFactory{resolver: &fakeResolver{song: defaultSong()}}
+	factory := &countingFactory{lookup: &fakeLookup{result: defaultResult()}}
 	got := runCommand(t, "verbose", factory.build, "https://youtu.be/"+testVideoID)
 
 	if got.code != exitUsage {

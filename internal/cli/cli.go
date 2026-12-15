@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/0x404Arch/lyro/internal/application"
 	"github.com/0x404Arch/lyro/internal/domain"
 	"github.com/0x404Arch/lyro/internal/logging"
 )
@@ -22,18 +23,40 @@ const (
 	exitUsage   = 2
 )
 
-// SongResolver resolves a raw YouTube or YouTube Music URL into song metadata.
-type SongResolver interface {
-	// Resolve validates rawURL and returns the song metadata it identifies.
-	Resolve(ctx context.Context, rawURL string) (domain.Song, error)
+// SongLookup resolves a raw YouTube or YouTube Music URL into a song and its
+// lyrics.
+type SongLookup interface {
+	// Lookup validates rawURL and returns the song it identifies together with
+	// the song's lyrics.
+	Lookup(ctx context.Context, rawURL string) (application.LookupResult, error)
 }
 
-// ResolverFactory builds a SongResolver on demand.
+// LookupFactory builds a SongLookup on demand.
 //
 // The command validates its arguments and the URL before calling the factory,
 // so missing configuration never masks a usage error. Tests inject a factory
-// that returns a fake resolver instead of contacting a provider.
-type ResolverFactory func() (SongResolver, error)
+// that returns a fake lookup instead of contacting a provider.
+type LookupFactory func() (SongLookup, error)
+
+// TUI runs the interactive interface. A non-empty initialURL starts a lookup
+// immediately; an empty URL opens the URL input screen.
+type TUI interface {
+	Run(ctx context.Context, initialURL string) error
+}
+
+// TUIFactory builds the interactive interface on demand.
+type TUIFactory func() (TUI, error)
+
+// Options configures RunWithOptions.
+type Options struct {
+	// Lookup builds the lyrics lookup service on demand.
+	Lookup LookupFactory
+	// NewTUI builds the interactive interface. It is used only when
+	// Interactive is true and --no-tui is not set.
+	NewTUI TUIFactory
+	// Interactive reports whether standard input and output are terminals.
+	Interactive bool
+}
 
 // UsageError marks a failure caused by invalid user input. Run maps it to exit
 // code 2.
@@ -57,12 +80,21 @@ func newUsageError(msg string, err error) *UsageError {
 }
 
 // Run executes the lyro command with args (excluding the program name),
-// writing normal output to stdout and diagnostics to stderr. newResolver builds
-// the metadata resolver only after the URL has been validated, so tests can
-// inject a fake and missing configuration never masks a usage error. The
-// returned value is the process exit code: 0 for success, 1 for runtime
-// failures, and 2 for invalid input.
-func Run(ctx context.Context, args []string, newResolver ResolverFactory, stdout, stderr io.Writer) int {
+// writing normal output to stdout and diagnostics to stderr. newLookup builds
+// the lookup service only after the URL has been validated, so tests can inject
+// a fake and missing configuration never masks a usage error. The returned
+// value is the process exit code: 0 for success, 1 for runtime failures, and 2
+// for invalid input.
+//
+// Run is the plain-text entry point. It never opens the interactive interface;
+// use RunWithOptions with Interactive set to enable it.
+func Run(ctx context.Context, args []string, newLookup LookupFactory, stdout, stderr io.Writer) int {
+	return RunWithOptions(ctx, args, Options{Lookup: newLookup}, stdout, stderr)
+}
+
+// RunWithOptions executes the lyro command with the supplied options. It is the
+// composition entry point for both plain-text and interactive output.
+func RunWithOptions(ctx context.Context, args []string, opts Options, stdout, stderr io.Writer) int {
 	logger, err := logging.FromEnv(stderr)
 	if err != nil {
 		writeError(stderr, newUsageError(
@@ -72,7 +104,7 @@ func Run(ctx context.Context, args []string, newResolver ResolverFactory, stdout
 		return exitUsage
 	}
 
-	cmd := NewRootCommand(logger, newResolver, stdout, stderr)
+	cmd := NewRootCommandWithOptions(logger, opts, stdout, stderr)
 	cmd.SetArgs(args)
 
 	if err := cmd.ExecuteContext(ctx); err != nil {
@@ -85,23 +117,47 @@ func Run(ctx context.Context, args []string, newResolver ResolverFactory, stdout
 	return exitOK
 }
 
-// NewRootCommand builds the lyro root command from a logger and a resolver
-// factory.
-func NewRootCommand(logger *slog.Logger, newResolver ResolverFactory, stdout, stderr io.Writer) *cobra.Command {
+// NewRootCommand builds the lyro root command from a logger and a lookup
+// factory. It never enables the interactive interface.
+func NewRootCommand(logger *slog.Logger, newLookup LookupFactory, stdout, stderr io.Writer) *cobra.Command {
+	return NewRootCommandWithOptions(logger, Options{Lookup: newLookup}, stdout, stderr)
+}
+
+// NewRootCommandWithOptions builds the lyro root command from a logger and
+// options.
+func NewRootCommandWithOptions(logger *slog.Logger, opts Options, stdout, stderr io.Writer) *cobra.Command {
+	var noTUI bool
+
 	cmd := &cobra.Command{
-		Use:   "lyro <youtube-music-url>",
-		Short: "Resolve song metadata from a YouTube Music URL",
+		Use:   "lyro [youtube-music-url]",
+		Short: "Read song lyrics in your terminal",
 		Long: `Lyro validates a YouTube or YouTube Music URL, resolves the song with the
-external yt-dlp executable, and prints the available metadata. Lyrics lookup
-arrives in a later milestone.`,
-		Example:       "  lyro https://music.youtube.com/watch?v=dQw4w9WgXcQ",
-		Args:          validateArgs,
+YouTube metadata provider, matches it on Genius, and shows the song metadata
+followed by its lyrics.
+
+With no URL, Lyro opens an interactive URL prompt. Run 'lyro <url>' to start the
+interactive interface with a song already loading. Use --no-tui to print plain
+text instead.`,
+		Example: "  lyro https://music.youtube.com/watch?v=dQw4w9WgXcQ\n" +
+			"  lyro",
+		Args: func(_ *cobra.Command, args []string) error {
+			return validateArgs(opts, noTUI, args)
+		},
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runLookup(cmd, logger, newResolver, args[0])
+			if tuiEnabled(opts, noTUI) {
+				return runTUI(cmd, opts, args)
+			}
+			if len(args) == 0 {
+				return usageErrorf("expected a YouTube or YouTube Music URL")
+			}
+
+			return runLookup(cmd, logger, opts.Lookup, args[0])
 		},
 	}
+
+	cmd.Flags().BoolVar(&noTUI, "no-tui", false, "print plain text instead of opening the interactive interface")
 
 	cmd.SetOut(stdout)
 	cmd.SetErr(stderr)
@@ -113,9 +169,17 @@ arrives in a later milestone.`,
 	return cmd
 }
 
-func validateArgs(_ *cobra.Command, args []string) error {
+func tuiEnabled(opts Options, noTUI bool) bool {
+	return opts.Interactive && opts.NewTUI != nil && !noTUI
+}
+
+func validateArgs(opts Options, noTUI bool, args []string) error {
 	switch len(args) {
 	case 0:
+		if tuiEnabled(opts, noTUI) {
+			return nil
+		}
+
 		return usageErrorf("expected a YouTube or YouTube Music URL")
 	case 1:
 		return nil
@@ -124,49 +188,88 @@ func validateArgs(_ *cobra.Command, args []string) error {
 	}
 }
 
-func runLookup(cmd *cobra.Command, logger *slog.Logger, newResolver ResolverFactory, rawURL string) error {
-	// Validate the URL before constructing the resolver so an invalid URL is
-	// always a usage error, even when configuration is missing.
-	if _, err := domain.ParseVideoURL(rawURL); err != nil {
-		return urlUsageError(err)
+func runTUI(cmd *cobra.Command, opts Options, args []string) error {
+	var rawURL string
+	if len(args) == 1 {
+		rawURL = args[0]
+		if _, err := domain.ParseVideoURL(rawURL); err != nil {
+			return urlUsageError(err)
+		}
 	}
 
-	if newResolver == nil {
-		return errors.New("resolve song: resolver factory is not configured")
+	if opts.NewTUI == nil {
+		return errors.New("open tui: tui factory is not configured")
 	}
 
-	resolver, err := newResolver()
+	ui, err := opts.NewTUI()
 	if err != nil {
-		return fmt.Errorf("resolve song: %w", err)
+		return fmt.Errorf("open tui: %w", err)
 	}
-	if resolver == nil {
-		return errors.New("resolve song: resolver factory returned no resolver")
-	}
-
-	song, err := resolver.Resolve(cmd.Context(), rawURL)
-	if err != nil {
-		return resolveError(err)
+	if ui == nil {
+		return errors.New("open tui: tui factory returned no tui")
 	}
 
-	logger.Info("song resolved", "video_id", song.VideoID.String())
-	if err := writeSong(cmd.OutOrStdout(), song); err != nil {
-		return fmt.Errorf("write song: %w", err)
+	if err := ui.Run(cmd.Context(), rawURL); err != nil {
+		return fmt.Errorf("open tui: %w", err)
 	}
 
 	return nil
 }
 
-// resolveError converts a resolver failure into a user-facing message. Other
+func runLookup(cmd *cobra.Command, logger *slog.Logger, newLookup LookupFactory, rawURL string) error {
+	// Validate the URL before constructing the lookup service so an invalid
+	// URL is always a usage error, even when configuration is missing.
+	if _, err := domain.ParseVideoURL(rawURL); err != nil {
+		return urlUsageError(err)
+	}
+
+	if newLookup == nil {
+		return errors.New("lookup song: lookup factory is not configured")
+	}
+
+	lookup, err := newLookup()
+	if err != nil {
+		return fmt.Errorf("lookup song: %w", err)
+	}
+	if lookup == nil {
+		return errors.New("lookup song: lookup factory returned no lookup")
+	}
+
+	result, err := lookup.Lookup(cmd.Context(), rawURL)
+	if err != nil {
+		return lookupError(err)
+	}
+
+	logger.Info("song resolved", "video_id", result.Song.VideoID.String())
+	logger.Info("lyrics retrieved",
+		"source", result.Lyrics.Source,
+		"lines", len(strings.Split(result.Lyrics.Text, "\n")),
+	)
+
+	if err := writeResult(cmd.OutOrStdout(), result); err != nil {
+		return fmt.Errorf("write result: %w", err)
+	}
+
+	return nil
+}
+
+// lookupError converts a lookup failure into a user-facing message. Other
 // provider errors pass through because adapters already produce safe,
-// lowercase messages.
-func resolveError(err error) error {
+// contextual messages.
+func lookupError(err error) error {
 	switch {
+	case errors.Is(err, domain.ErrAmbiguousSongMatch):
+		return errors.New("multiple songs matched; refusing to guess")
+	case errors.Is(err, domain.ErrLyricsNotFound):
+		return errors.New("no lyrics found for that song")
 	case errors.Is(err, domain.ErrSongNotFound):
 		return errors.New("no song found for that video")
+	case errors.Is(err, domain.ErrVideoUnavailable):
+		return errors.New("video is unavailable; it may be private, age-restricted, or region-locked")
 	case errors.Is(err, context.Canceled):
-		return errors.New("song resolution canceled")
+		return errors.New("song lookup canceled")
 	case errors.Is(err, context.DeadlineExceeded):
-		return errors.New("song resolution timed out")
+		return errors.New("song lookup timed out")
 	default:
 		return err
 	}
@@ -194,6 +297,53 @@ func writeSong(w io.Writer, song domain.Song) error {
 
 	_, err := io.WriteString(w, strings.Join(lines, "\n")+"\n")
 	return err
+}
+
+// writeResult prints the resolved metadata, the lyrics source and the lyrics
+// text, separated by one blank line.
+func writeResult(w io.Writer, result application.LookupResult) error {
+	if err := writeSong(w, result.Song); err != nil {
+		return err
+	}
+
+	lyrics := sanitizeLyrics(result.Lyrics.Text)
+	if lyrics == "" {
+		return nil
+	}
+
+	if source := strings.TrimSpace(sanitizeField(result.Lyrics.Source)); source != "" {
+		if _, err := io.WriteString(w, "Source: "+source+"\n"); err != nil {
+			return err
+		}
+	}
+
+	_, err := io.WriteString(w, "\n"+lyrics+"\n")
+	return err
+}
+
+// sanitizeLyrics removes terminal control characters from externally supplied
+// lyrics while preserving the line breaks readers expect. Escape sequences are
+// dropped so provider text cannot alter the terminal.
+func sanitizeLyrics(value string) string {
+	value = strings.ReplaceAll(value, "\r\n", "\n")
+	value = strings.ReplaceAll(value, "\r", "\n")
+
+	var b strings.Builder
+	b.Grow(len(value))
+	for _, r := range value {
+		switch {
+		case r == '\n':
+			b.WriteByte('\n')
+		case r == '\t':
+			b.WriteByte(' ')
+		case r < 0x20, r == 0x7f, r >= 0x80 && r <= 0x9f:
+			// Drop C0, DEL and C1 controls, including ESC.
+		default:
+			b.WriteRune(r)
+		}
+	}
+
+	return strings.TrimRight(b.String(), "\n")
 }
 
 // sanitizeField removes control characters from externally supplied metadata
