@@ -18,7 +18,7 @@ The project is being developed incrementally, with lyrics lookup and an interact
 
 ## Features
 
-### Phase 1 — Lyrics Lookup
+### Phase 1 — Lyrics Lookup ✅
 
 - YouTube Music URL Support — Provide a YouTube Music URL to look up a song.
 - Song Metadata — Retrieve available song information, including title, artist, album, and duration.
