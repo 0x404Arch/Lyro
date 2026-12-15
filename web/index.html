@@ -23,7 +23,7 @@
   <main class="hero">
     <section>
       <div class="ver"><i></i>v0.1.0 · built with Go</div>
-      <h1>Lyrics. Music. In your terminal.</h1>
+      <h1>Lyrics. Music. In your <span class="title-accent">terminal.</span></h1>
       <p class="sub">Paste a YouTube Music link and Lyro finds the song, matches its lyrics, and lets you read them
         without leaving the command line.</p>
       <div class="install" id="install">
@@ -33,7 +33,7 @@
       </div>
       <p class="note">Needs Go 1.24+. No external tools or Google API key required. Lyrics lookup is next; the
         player is planned after that.</p>
-      <a class="demo-link" href="#try">Try the interactive demo <span class="demo-arrow" aria-hidden="true">→</span></a>
+      <p class="demo-prompt">Try the interactive demo <span class="demo-arrow" aria-hidden="true">→</span></p>
     </section>
 
     <section id="try" aria-label="Interactive Lyro terminal demo">
@@ -73,8 +73,8 @@
                     <p>The Pipe Dreams</p><span>YouTube Music · 3:20 · Synthwave · 2026</span>
                   </div>
                 </div>
-                <div class="pb" id="pb" role="slider" tabindex="0" aria-label="Playback position"
-                  aria-valuemin="0" aria-valuemax="200" aria-valuenow="0" aria-valuetext="00:00">
+                <div class="pb" id="pb" role="slider" tabindex="0" aria-label="Playback position" aria-valuemin="0"
+                  aria-valuemax="200" aria-valuenow="0" aria-valuetext="00:00">
                   <div id="pf"></div>
                 </div>
                 <div class="tm"><span id="cur">00:00</span><span>03:20</span></div>
@@ -98,6 +98,23 @@
           </div>
         </div>
       </div>
+    </section>
+    <section class="features" aria-label="What Lyro does">
+      <article class="feature" data-step="01">
+        <span class="feature-kicker">DROP A LINK</span>
+        <h2>Start with a song.</h2>
+        <p>Paste a YouTube Music URL. No extra tools or API key needed.</p>
+      </article>
+      <article class="feature" data-step="02">
+        <span class="feature-kicker">FIND THE WORDS</span>
+        <h2>Lyrics that match.</h2>
+        <p>Lyro resolves the track and finds its matching lyrics.</p>
+      </article>
+      <article class="feature" data-step="03">
+        <span class="feature-kicker">STAY IN THE FLOW</span>
+        <h2>Keep it terminal-native.</h2>
+        <p>Read, scroll, and copy lyrics without leaving your command line.</p>
+      </article>
     </section>
   </main>
 

@@ -1,5 +1,5 @@
 (function () {
-  var out = document.getElementById('out'), inp = document.getElementById('in'), sh = document.getElementById('sh'), tui = document.getElementById('tui');
+  var out = document.getElementById('out'), inp = document.getElementById('in'), sh = document.getElementById('sh'), tui = document.getElementById('tui'), screen = document.getElementById('screen');
   var pb = document.getElementById('pb'), pf = document.getElementById('pf');
   var LY = [[2, "Neon on the wet street, I'm typing in the dark"], [7, "One link in my clipboard, one small spark"], [12, "Resolve it, resolve it, let the metadata flow"], [17, "Find the words I've been missing, let the verses show"], [null, ""], [24, "Scroll me through the chorus, line by line"], [29, "Every key a heartbeat, every prompt a sign"], [34, "I don't need a window, I don't need a screen"], [39, "Just a cursor and a melody in green"], [null, ""], [46, "Midnight terminal, keep the lights low"], [51, "Midnight terminal, let the verses glow"], [56, "Pipe it through the night and I'll follow where you go"], [61, "Midnight terminal, midnight terminal"], [null, ""], [70, "Press q when the last line fades"], [75, "Leave the cursor blinking where the music played"]];
   var DUR = 200, pos = 0, playing = false, tuiOn = false, hold = 0, hist = [], hi = 0, lines = [];
@@ -40,8 +40,8 @@
   }
   setInterval(function () { if (tuiOn && playing) { pos += .25; if (pos >= DUR) pos = 0; render() } }, 250);
   function toast(t) { var e = document.getElementById('toast'); e.textContent = t; e.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(function () { e.classList.remove('on') }, 1600) }
-  function openTui() { tuiOn = true; playing = true; pos = 0; tui.classList.add('on'); lb.scrollTop = 0; render(); inp.blur() }
-  function closeTui() { tuiOn = false; playing = false; tui.classList.remove('on'); el('lyro exited.', 'm'); inp.focus({ preventScroll: true }) }
+  function openTui() { tuiOn = true; playing = true; pos = 0; tui.classList.add('on'); screen.classList.add('player-open'); lb.scrollTop = 0; render(); inp.blur() }
+  function closeTui() { tuiOn = false; playing = false; tui.classList.remove('on'); screen.classList.remove('player-open'); el('lyro exited.', 'm'); inp.focus({ preventScroll: true }) }
   function act(k) {
     if (k === 'pp') playing = !playing;
     else if (k === 'prev') pos = 0;
