@@ -90,6 +90,23 @@ YouTube's player API directly.
 The Genius token is used only for the search API request. Lyro fetches the
 matched song page to read the full lyrics and never sends the token to that page.
 
+### Configure credentials
+
+Copy the example file and fill in your Genius token:
+
+```bash
+cp .env.example .env
+```
+
+`./scripts/run.sh` loads `.env` from the repository root for development runs; a
+variable already exported in your shell takes precedence. The compiled binary
+itself never reads `.env`, so export the variable when you run it directly:
+
+```bash
+export GENIUS_TOKEN="your_token"
+./lyro
+```
+
 ### Build and run
 
 ```bash

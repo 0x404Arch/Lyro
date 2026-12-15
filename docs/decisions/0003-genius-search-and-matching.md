@@ -80,15 +80,29 @@ method composes them yet; the future lyrics adapter will do so.
 
 ### Query construction
 
-The query is `cleanedTitle` plus the artist when `Song.Artist` is non-empty.
-The YouTube channel is never used as the artist: channels may be labels, VEVO
-or Topic aggregators, uploaders or compilations.
+YouTube titles mix packaging with identity: `"Artist - Song (Official Video)
+(4K Remaster)"` names one song. Genius search matches phrases literally, so the
+full title can return nothing at all. The query is therefore built from a cleaned
+title plus an artist credit.
 
-Cleaning is conservative. Only a bracketed segment whose entire content is a
-known non-content phrase is removed, along with the same phrases as trailing
-separator segments. Version wording such as live, acoustic, remix, cover,
-sped-up and slowed is preserved, as are featured credits. `feat.`, `ft.` and
-`featuring` are never removed.
+The artist credit comes from `Song.Artist` when the source supplies one.
+Otherwise a leading `Artist - Song` segment is used **only** when it names the
+video's channel, ignoring spaces and packaging words such as `VEVO`, `Official`,
+`Topic`, `Music`, `Records`, `Channel`, `TV` and `YouTube`. The channel is never
+used as the artist on its own: it confirms a credit the title already states.
+Channels may be labels, aggregators or promoter accounts.
+
+Cleaning is conservative. A bracketed segment or trailing separator segment is
+removed when every word in it is packaging (`official`, `video`, `audio`,
+`lyrics`, `visualizer`, `mv`, `hd`, `4k`, `remastered`, `explicit`, `clean`, ...)
+or a release number. Version wording such as live, acoustic, remix, cover,
+sped-up and slowed is preserved. Featured credits are removed from the query text
+but remain available to matching, which reads the raw title.
+
+If the first request returns no usable song hits, `Search` retries exactly once
+with a looser query: the leading title segment with every bracketed group
+removed. Other failures are never retried, so a rate limit, a rejected token or a
+server error costs one request. At most two requests are made per lookup.
 
 If cleaning yields a blank title, the trimmed original is used. If that is also
 blank, `Search` returns `ErrEmptyQuery` without making a request. The outbound
@@ -100,21 +114,29 @@ Normalization lowercases text, unifies typographic quotes and dashes, converts
 `&` to `and`, removes apostrophes, replaces all non-letter/non-digit runes with
 spaces, and preserves Unicode. No transliteration is performed.
 
+A song is scored under every plausible reading of its title when no artist
+metadata exists: the title as given, `"Artist - Song"` (leading credit) and
+`"Song - Artist"` (trailing credit). Each candidate keeps the reading that
+explains it best. A wrong reading cannot win, and promoter channels that upload
+artist videos under their own name still match.
+
 Title similarity combines token-set Dice (`0.70`) and rune-bigram Dice
 (`0.30`). Exact normalized equality, including punctuation-only differences,
 scores `1.0`. Artist similarity takes the maximum of normalized similarity,
 an asymmetric credit-coverage measure and per-artist comparisons, so a
 collaboration credited as `A & B` can match a candidate whose primary artist is
-`A` and featured artist is `B`. A leading `the` is ignored.
+`A` and featured artist is `B`. A leading `the` is ignored. A match against a
+featured credit alone is halved, so a cover that lists the original artist as a
+guest cannot tie with the original recording.
 
 Version markers are detected contextually. Bracketed segments, text after
-` - `, ` | `, ` / ` or ` ~ `, and strong unbracketed markers such as `remix`,
-`sped up`, `slowed`, `nightcore` and `8d` are considered. Bare `live`, `cover`
-and `acoustic` are not treated as versions anywhere: "Live Forever" and
-"Cover Me" are song titles. Strong mismatches cost `0.30`, medium mismatches
-cost `0.16`, and the total penalty is capped at `0.45`. `remaster` and
-`remastered` are ignored so canonical remasters do not receive an explicit
-version penalty.
+` - `, ` – `, ` — `, ` | `, ` / `, ` ~ ` or ` • `, and strong unbracketed
+markers such as `remix`, `sped up`, `slowed`, `nightcore` and `8d` are
+considered. Bare `live`, `cover` and `acoustic` are not treated as versions
+anywhere: "Live Forever" and "Cover Me" are song titles. Strong mismatches cost
+`0.30`, medium mismatches cost `0.16`, and the total penalty is capped at `0.45`.
+`remaster` and `remastered` are ignored so canonical remasters do not receive an
+explicit version penalty.
 
 Featured credits provide a small `+0.03` bonus or `-0.04` penalty; version
 incompatibility always dominates.
@@ -194,14 +216,16 @@ the token, request URL, search terms or response body.
 
 ## Verification
 
-- `query_test.go` covers title cleaning, version preservation, feature
-  preservation, channel exclusion, blank-title rejection and query bounds.
+- `query_test.go` covers title cleaning, packaging words, version preservation,
+  feature-credit removal, title-credit derivation, channel confirmation, blank
+  title rejection, fallback queries and query bounds.
 - `match_test.go` covers normalization, Unicode, similarity, exact matches,
   better-later results, wrong artists, collaborations, version mismatches,
-  "Live Forever", remaster handling, deduplication, ambiguity, low confidence
-  and deterministic repeated selection.
+  "Live Forever", remaster handling, title-credit readings, promoter uploads,
+  deduplication, ambiguity, low confidence and deterministic repeated selection.
 - `client_test.go` covers constructor validation, request shape and headers,
   token non-leakage, HTTP and meta status classification, malformed responses,
   empty and non-song hits, candidate mapping, the 1 MiB bound, blank-title
-  short-circuiting, context cancellation and transport failures.
+  short-circuiting, the single fallback request, context cancellation and
+  transport failures.
 - No test uses a live Genius credential or network endpoint.

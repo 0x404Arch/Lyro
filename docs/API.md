@@ -112,13 +112,15 @@ GET https://api.genius.com/search
 
 | Parameter | Value |
 | --- | --- |
-| `q` | Cleaned song title plus the artist when confidently known |
+| `q` | Cleaned song title plus the artist when known, or the artist credit the title itself states |
 | `Authorization` header | `Bearer GENIUS_TOKEN` |
 | `Accept` header | `application/json` |
 
 The adapter is implemented in `internal/infrastructure/genius`. `Search`
 performs query construction and HTTP; `Match` is a separate pure function so
-ranking can be tested without a network or credential.
+ranking can be tested without a network or credential. When the first request
+returns no usable song hits, `Search` retries once with a looser query; other
+failures are never retried.
 
 ### Response fields used
 
@@ -138,12 +140,20 @@ ranking can be tested without a network or credential.
 
 ### Matching inputs
 
-- The query uses the title and `Song.Artist` only. The YouTube channel is never
-  treated as the artist.
-- Common non-content suffixes such as `Official Video`, `Official Audio`,
-  `Lyrics`, `Visualizer`, `HD`, `4K` and `M/V` are removed conservatively.
+- The query uses the title plus `Song.Artist` when the metadata supplies one.
+- When `Song.Artist` is empty, a leading `Artist - Song` credit is used only if
+  it names the video's channel, ignoring spaces and packaging words such as
+  `VEVO`, `Official`, `Topic`, `Music`, `Records`, `Channel`, `TV` and
+  `YouTube`. The channel is never used as the artist on its own.
+- Non-content packaging such as `Official Video`, `Official Audio`, `Lyrics`,
+  `Visualizer`, `HD`, `4K`, `Remastered`, `Explicit` and `M/V` is removed
+  conservatively, including release years.
 - Version wording such as `Live`, `Acoustic`, `Remix`, `Cover`, `Sped Up` and
-  `Slowed` is preserved, as are `feat.`, `ft.` and `featuring` credits.
+  `Slowed` is preserved.
+- `feat.`, `ft.` and `featuring` credits are removed from the query text but
+  still feed matching, which reads the raw title.
+- Matching scores a title as given, as `Artist - Song` and as `Song - Artist`,
+  keeping the reading that best explains each candidate.
 - A blank title returns `ErrEmptyQuery` before any request.
 
 ### Error behaviour
