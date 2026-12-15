@@ -65,7 +65,7 @@
 
   function printBanner() {
     addLine(
-      '<span class="k">Lyro demo shell</span> <span class="m">— a preview of the CLI</span>',
+      '<span class="k">Lyro</span> <span class="m">— a preview of the CLI</span>',
     );
     addLine(
       '<span class="m">Type</span> lyro <span class="m">to open the interactive player, or</span> help <span class="m">for commands.</span>',
