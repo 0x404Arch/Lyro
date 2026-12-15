@@ -3,460 +3,311 @@ package youtube
 import (
 	"context"
 	"errors"
-	"io/fs"
-	"math"
-	"os/exec"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	ytdlp "github.com/0x404Arch/yt-dlp-go"
+
 	"github.com/0x404Arch/lyro/internal/domain"
 )
 
-const testVideoID = "dQw4w9WgXcQ"
+const testVideoID = domain.VideoID("dQw4w9WgXcQ")
 
-type fakeRunner struct {
-	stdout []byte
-	stderr []byte
-	err    error
-	calls  int
-	name   string
-	args   []string
-	ctx    context.Context
+type fakeClient struct {
+	calls []string
+	video *ytdlp.Video
+	err   error
+	wait  bool
 }
 
-func (f *fakeRunner) Run(ctx context.Context, name string, args ...string) ([]byte, []byte, error) {
-	f.calls++
-	f.ctx = ctx
-	f.name = name
-	f.args = append([]string(nil), args...)
+func (f *fakeClient) GetVideo(ctx context.Context, idOrURL string) (*ytdlp.Video, error) {
+	f.calls = append(f.calls, idOrURL)
+	if f.wait {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 
-	return f.stdout, f.stderr, f.err
+	return f.video, f.err
 }
 
-type cancellingRunner struct {
-	cancel context.CancelFunc
-	calls  int
+func validVideo() *ytdlp.Video {
+	return &ytdlp.Video{
+		ID:       testVideoID.String(),
+		Title:    "  Never Gonna Give You Up  ",
+		Author:   "  Rick Astley  ",
+		Duration: 3*time.Minute + 33*time.Second,
+	}
 }
 
-func (r *cancellingRunner) Run(context.Context, string, ...string) ([]byte, []byte, error) {
-	r.calls++
-	r.cancel()
+func videoWith(edit func(*ytdlp.Video)) *ytdlp.Video {
+	video := validVideo()
+	edit(video)
 
-	return nil, nil, errors.New("signal: killed")
-}
-
-type blockingRunner struct {
-	calls int
-}
-
-func (r *blockingRunner) Run(ctx context.Context, _ string, _ ...string) ([]byte, []byte, error) {
-	r.calls++
-	<-ctx.Done()
-
-	return nil, nil, errors.New("signal: killed")
+	return video
 }
 
 func TestNewMetadataProviderDefaults(t *testing.T) {
-	t.Parallel()
-
 	provider := NewMetadataProvider()
-	if provider.binary != defaultBinary {
-		t.Errorf("binary = %q, want %q", provider.binary, defaultBinary)
+
+	if provider == nil {
+		t.Fatal("NewMetadataProvider() = nil, want provider")
+	}
+	if provider.client == nil {
+		t.Fatal("NewMetadataProvider() client = nil, want client")
 	}
 	if provider.timeout != defaultTimeout {
-		t.Errorf("timeout = %v, want %v", provider.timeout, defaultTimeout)
-	}
-	if provider.runner == nil {
-		t.Error("runner = nil, want an exec runner")
+		t.Fatalf("NewMetadataProvider() timeout = %v, want %v", provider.timeout, defaultTimeout)
 	}
 }
 
 func TestNewMetadataProviderFallbacks(t *testing.T) {
-	t.Parallel()
+	client := &fakeClient{}
+	provider := newMetadataProvider(client, 0)
 
-	provider := newMetadataProvider("  ", 0, nil)
-	if provider.binary != defaultBinary {
-		t.Errorf("binary = %q, want %q", provider.binary, defaultBinary)
+	if provider.client != client {
+		t.Fatal("newMetadataProvider() did not keep the supplied client")
 	}
 	if provider.timeout != defaultTimeout {
-		t.Errorf("timeout = %v, want %v", provider.timeout, defaultTimeout)
+		t.Fatalf("newMetadataProvider() timeout = %v, want %v", provider.timeout, defaultTimeout)
 	}
-	if provider.runner == nil {
-		t.Error("runner = nil, want an exec runner")
+
+	provider = newMetadataProvider(nil, -time.Second)
+	if provider.client == nil {
+		t.Fatal("newMetadataProvider() client = nil, want fallback client")
+	}
+	if provider.timeout != defaultTimeout {
+		t.Fatalf("newMetadataProvider() timeout = %v, want %v", provider.timeout, defaultTimeout)
 	}
 }
 
 func TestSongSuccess(t *testing.T) {
-	t.Parallel()
+	client := &fakeClient{video: validVideo()}
+	provider := newMetadataProvider(client, time.Second)
 
-	runner := &fakeRunner{
-		stdout: []byte(`{
-			"id": "dQw4w9WgXcQ",
-			"title": "  Test Title  ",
-			"channel": "  Test Channel  ",
-			"duration": 213.7
-		}`),
-	}
-	provider := newMetadataProvider("yt-dlp", time.Second, runner)
-
-	song, err := provider.Song(context.Background(), domain.VideoID(testVideoID))
+	song, err := provider.Song(context.Background(), testVideoID)
 	if err != nil {
 		t.Fatalf("Song() unexpected error: %v", err)
 	}
 
-	want := domain.Song{
-		VideoID:  domain.VideoID(testVideoID),
-		Title:    "Test Title",
-		Channel:  "Test Channel",
-		Duration: 213*time.Second + 700*time.Millisecond,
+	if song.VideoID != testVideoID {
+		t.Errorf("Song() VideoID = %q, want %q", song.VideoID, testVideoID)
 	}
-	if song != want {
-		t.Errorf("Song() = %+v, want %+v", song, want)
+	if song.Title != "Never Gonna Give You Up" {
+		t.Errorf("Song() Title = %q, want trimmed title", song.Title)
 	}
-	if runner.calls != 1 {
-		t.Fatalf("runner calls = %d, want 1", runner.calls)
+	if song.Channel != "Rick Astley" {
+		t.Errorf("Song() Channel = %q, want trimmed author", song.Channel)
 	}
-	if runner.name != "yt-dlp" {
-		t.Errorf("runner name = %q, want yt-dlp", runner.name)
+	if song.Artist != "" || song.Album != "" {
+		t.Errorf("Song() Artist/Album = %q/%q, want empty", song.Artist, song.Album)
 	}
-
-	wantArgs := []string{
-		"--ignore-config",
-		"--no-playlist",
-		"--no-warnings",
-		"--dump-single-json",
-		"--",
-		"https://www.youtube.com/watch?v=" + testVideoID,
-	}
-	if !reflect.DeepEqual(runner.args, wantArgs) {
-		t.Errorf("runner args = %q, want %q", runner.args, wantArgs)
+	if song.Duration != 3*time.Minute+33*time.Second {
+		t.Errorf("Song() Duration = %v, want 3m33s", song.Duration)
 	}
 
-	if _, ok := runner.ctx.Deadline(); !ok {
-		t.Error("runner received a context without a deadline")
+	if len(client.calls) != 1 {
+		t.Fatalf("GetVideo() calls = %v, want exactly one", client.calls)
+	}
+	if client.calls[0] != testVideoID.String() {
+		t.Errorf("GetVideo() input = %q, want validated ID %q", client.calls[0], testVideoID)
 	}
 }
 
-func TestSongChannelFallsBackToUploader(t *testing.T) {
-	t.Parallel()
-
-	runner := &fakeRunner{
-		stdout: []byte(`{
-			"id": "dQw4w9WgXcQ",
-			"title": "Test Title",
-			"uploader": "  Uploader Name  ",
-			"duration": 1
-		}`),
+func TestSongAcceptsMetadataWhenFormatsUnavailable(t *testing.T) {
+	client := &fakeClient{
+		video: validVideo(),
+		err: errors.Join(
+			ytdlp.ErrNoFormats,
+			&ytdlp.PlayabilityError{Client: "TVHTML5", Status: "UNPLAYABLE", Reason: "no stream"},
+		),
 	}
-	provider := newMetadataProvider("yt-dlp", time.Second, runner)
+	provider := newMetadataProvider(client, time.Second)
 
-	song, err := provider.Song(context.Background(), domain.VideoID(testVideoID))
+	song, err := provider.Song(context.Background(), testVideoID)
 	if err != nil {
-		t.Fatalf("Song() unexpected error: %v", err)
+		t.Fatalf("Song() unexpected error for metadata-only fallback: %v", err)
 	}
-	if song.Channel != "Uploader Name" {
-		t.Errorf("Channel = %q, want Uploader Name", song.Channel)
+	if song.Title != "Never Gonna Give You Up" {
+		t.Errorf("Song() Title = %q, want fallback metadata", song.Title)
 	}
 }
 
-func TestSongEmptyIDDoesNotExecute(t *testing.T) {
-	t.Parallel()
+func TestSongEmptyIDDoesNotCallClient(t *testing.T) {
+	client := &fakeClient{video: validVideo()}
+	provider := newMetadataProvider(client, time.Second)
 
-	runner := &fakeRunner{}
-	provider := newMetadataProvider("yt-dlp", time.Second, runner)
-
-	song, err := provider.Song(context.Background(), "")
+	_, err := provider.Song(context.Background(), "")
 	if !errors.Is(err, domain.ErrInvalidVideoID) {
-		t.Fatalf("Song() error = %v, want errors.Is(..., domain.ErrInvalidVideoID)", err)
+		t.Fatalf("Song() error = %v, want domain.ErrInvalidVideoID", err)
 	}
-	if song != (domain.Song{}) {
-		t.Errorf("Song() = %+v on error, want zero value", song)
-	}
-	if runner.calls != 0 {
-		t.Errorf("runner calls = %d, want 0", runner.calls)
+	if len(client.calls) != 0 {
+		t.Errorf("GetVideo() calls = %v, want none", client.calls)
 	}
 }
 
-func TestSongDecodeErrors(t *testing.T) {
-	t.Parallel()
-
+func TestSongRejectsInvalidResponses(t *testing.T) {
 	tests := []struct {
-		name string
-		body string
+		name  string
+		video *ytdlp.Video
+		err   error
 	}{
-		{name: "invalid json", body: `{`},
-		{name: "missing id", body: `{"title":"Test","duration":1}`},
-		{name: "mismatched id", body: `{"id":"other","title":"Test","duration":1}`},
-		{name: "blank title", body: `{"id":"dQw4w9WgXcQ","title":"   ","duration":1}`},
-		{name: "missing duration", body: `{"id":"dQw4w9WgXcQ","title":"Test"}`},
-		{name: "null duration", body: `{"id":"dQw4w9WgXcQ","title":"Test","duration":null}`},
-		{name: "negative duration", body: `{"id":"dQw4w9WgXcQ","title":"Test","duration":-1}`},
-		{name: "overflowing duration", body: `{"id":"dQw4w9WgXcQ","title":"Test","duration":1e30}`},
-		{name: "string duration", body: `{"id":"dQw4w9WgXcQ","title":"Test","duration":"213"}`},
+		{name: "nil response", video: nil, err: nil},
+		{name: "id mismatch", video: videoWith(func(v *ytdlp.Video) { v.ID = "aaaaaaaaaaa" })},
+		{name: "empty id", video: videoWith(func(v *ytdlp.Video) { v.ID = "" })},
+		{name: "blank title", video: videoWith(func(v *ytdlp.Video) { v.Title = "   " })},
+		{name: "zero duration", video: videoWith(func(v *ytdlp.Video) { v.Duration = 0 })},
+		{name: "negative duration", video: videoWith(func(v *ytdlp.Video) { v.Duration = -time.Second })},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
+			client := &fakeClient{video: tt.video, err: tt.err}
+			provider := newMetadataProvider(client, time.Second)
 
-			runner := &fakeRunner{stdout: []byte(tt.body)}
-			provider := newMetadataProvider("yt-dlp", time.Second, runner)
-
-			song, err := provider.Song(context.Background(), domain.VideoID(testVideoID))
+			_, err := provider.Song(context.Background(), testVideoID)
 			if !errors.Is(err, ErrInvalidResponse) {
-				t.Fatalf("Song() error = %v, want errors.Is(..., ErrInvalidResponse)", err)
-			}
-			if song != (domain.Song{}) {
-				t.Errorf("Song() = %+v on error, want zero value", song)
+				t.Fatalf("Song() error = %v, want ErrInvalidResponse", err)
 			}
 		})
 	}
 }
 
-func TestSongProcessErrors(t *testing.T) {
-	t.Parallel()
+func TestSongMapsProviderErrors(t *testing.T) {
+	playability := &ytdlp.PlayabilityError{
+		Client: "IOS",
+		Status: "UNPLAYABLE",
+		Reason: "Video unavailable",
+	}
 
 	tests := []struct {
 		name string
 		err  error
-		want error
+		want []error
 	}{
 		{
-			name: "missing executable",
-			err:  &exec.Error{Name: "yt-dlp", Err: exec.ErrNotFound},
-			want: ErrExecutableNotFound,
+			name: "playability",
+			err:  playability,
+			want: []error{domain.ErrVideoUnavailable},
 		},
 		{
-			name: "missing executable path",
-			err:  &fs.PathError{Op: "fork/exec", Path: "/missing/yt-dlp", Err: fs.ErrNotExist},
-			want: ErrExecutableNotFound,
+			name: "http",
+			err:  &ytdlp.HTTPError{StatusCode: 429, URL: "https://www.youtube.com/youtubei/v1/player"},
+			want: []error{ErrRequestFailed},
 		},
 		{
-			name: "non-zero exit",
-			err:  errors.New("exit status 1"),
-			want: ErrExtractionFailed,
+			name: "no formats",
+			err:  ytdlp.ErrNoFormats,
+			want: []error{ErrRequestFailed},
 		},
 		{
-			name: "wait delay expired",
-			err:  errors.New("exec: WaitDelay expired before I/O complete"),
-			want: ErrExtractionFailed,
+			name: "invalid video id",
+			err:  ytdlp.ErrInvalidVideoID,
+			want: []error{domain.ErrInvalidVideoID},
+		},
+		{
+			name: "joined playability",
+			err:  errors.Join(playability, ytdlp.ErrNoFormats),
+			want: []error{domain.ErrVideoUnavailable},
+		},
+		{
+			name: "http wins over playability",
+			err: errors.Join(
+				playability,
+				&ytdlp.HTTPError{StatusCode: 403, URL: "https://www.youtube.com/youtubei/v1/player"},
+			),
+			want: []error{ErrRequestFailed},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
+			provider := newMetadataProvider(&fakeClient{err: tt.err}, time.Second)
 
-			runner := &fakeRunner{
-				stdout: []byte(`{"id":"dQw4w9WgXcQ","title":"Test","duration":1}`),
-				err:    tt.err,
-			}
-			provider := newMetadataProvider("yt-dlp", time.Second, runner)
-
-			song, err := provider.Song(context.Background(), domain.VideoID(testVideoID))
-			if !errors.Is(err, tt.want) {
-				t.Fatalf("Song() error = %v, want errors.Is(..., %v)", err, tt.want)
-			}
-			if song != (domain.Song{}) {
-				t.Errorf("Song() = %+v on error, want zero value", song)
+			_, err := provider.Song(context.Background(), testVideoID)
+			for _, want := range tt.want {
+				if !errors.Is(err, want) {
+					t.Fatalf("Song() error = %v, want %v", err, want)
+				}
 			}
 		})
 	}
 }
 
-func TestSongContextCancellation(t *testing.T) {
-	t.Parallel()
+func TestSongPreCanceledContextSkipsClient(t *testing.T) {
+	client := &fakeClient{video: validVideo()}
+	provider := newMetadataProvider(client, time.Second)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	cancel()
 
-	runner := &cancellingRunner{cancel: cancel}
-	provider := newMetadataProvider("yt-dlp", time.Second, runner)
-
-	song, err := provider.Song(ctx, domain.VideoID(testVideoID))
+	_, err := provider.Song(ctx, testVideoID)
 	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("Song() error = %v, want errors.Is(..., context.Canceled)", err)
+		t.Fatalf("Song() error = %v, want context.Canceled", err)
 	}
-	if song != (domain.Song{}) {
-		t.Errorf("Song() = %+v on error, want zero value", song)
+	if len(client.calls) != 0 {
+		t.Errorf("GetVideo() calls = %v, want none", client.calls)
 	}
-	if runner.calls != 1 {
-		t.Errorf("runner calls = %d, want 1", runner.calls)
+}
+
+func TestSongPreservesContextCancellation(t *testing.T) {
+	client := &fakeClient{err: context.Canceled}
+	provider := newMetadataProvider(client, time.Second)
+
+	_, err := provider.Song(context.Background(), testVideoID)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Song() error = %v, want context.Canceled", err)
 	}
 }
 
 func TestSongTimeout(t *testing.T) {
-	t.Parallel()
+	client := &fakeClient{wait: true}
+	provider := newMetadataProvider(client, 20*time.Millisecond)
 
-	runner := &blockingRunner{}
-	provider := newMetadataProvider("yt-dlp", 10*time.Millisecond, runner)
-
-	song, err := provider.Song(context.Background(), domain.VideoID(testVideoID))
+	start := time.Now()
+	_, err := provider.Song(context.Background(), testVideoID)
 	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Song() error = %v, want errors.Is(..., context.DeadlineExceeded)", err)
+		t.Fatalf("Song() error = %v, want context.DeadlineExceeded", err)
 	}
-	if song != (domain.Song{}) {
-		t.Errorf("Song() = %+v on error, want zero value", song)
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("Song() took %v, want it to stop at the provider timeout", elapsed)
 	}
-	if runner.calls != 1 {
-		t.Errorf("runner calls = %d, want 1", runner.calls)
-	}
-}
-
-func TestSongRejectsOversizedOutput(t *testing.T) {
-	t.Parallel()
-
-	runner := &fakeRunner{stdout: make([]byte, maxOutputBytes+1)}
-	provider := newMetadataProvider("yt-dlp", time.Second, runner)
-
-	song, err := provider.Song(context.Background(), domain.VideoID(testVideoID))
-	if !errors.Is(err, ErrInvalidResponse) {
-		t.Fatalf("Song() error = %v, want errors.Is(..., ErrInvalidResponse)", err)
-	}
-	if song != (domain.Song{}) {
-		t.Errorf("Song() = %+v on error, want zero value", song)
+	if len(client.calls) != 1 {
+		t.Errorf("GetVideo() calls = %v, want exactly one", client.calls)
 	}
 }
 
-func TestSongErrorsDoNotLeakStderrOrVideoID(t *testing.T) {
-	t.Parallel()
-
-	const secret = "super-secret-token"
-
-	runner := &fakeRunner{
-		stderr: []byte("https://youtube.com/watch?v=" + testVideoID + "&token=" + secret),
-		err:    errors.New("exit status 1"),
-	}
-	provider := newMetadataProvider("yt-dlp", time.Second, runner)
-
-	_, err := provider.Song(context.Background(), domain.VideoID(testVideoID))
-	if err == nil {
-		t.Fatal("Song() error = nil, want error")
-	}
-	for _, forbidden := range []string{secret, testVideoID, "youtube.com", "token="} {
-		if strings.Contains(err.Error(), forbidden) {
-			t.Errorf("error leaks %q: %q", forbidden, err)
-		}
-	}
-}
-
-func TestParseDuration(t *testing.T) {
-	t.Parallel()
-
-	zero := 0.0
-	fractional := 213.7
-	negative := -1.0
-	overflow := 1e30
-	nan := math.NaN()
-	inf := math.Inf(1)
-
+func TestSongErrorsDoNotLeakVideoID(t *testing.T) {
 	tests := []struct {
-		name    string
-		seconds *float64
-		want    time.Duration
-		wantErr bool
+		name  string
+		video *ytdlp.Video
+		err   error
 	}{
-		{name: "nil", seconds: nil, wantErr: true},
-		{name: "zero", seconds: &zero, want: 0},
-		{name: "fractional", seconds: &fractional, want: 213*time.Second + 700*time.Millisecond},
-		{name: "negative", seconds: &negative, wantErr: true},
-		{name: "overflow", seconds: &overflow, wantErr: true},
-		{name: "nan", seconds: &nan, wantErr: true},
-		{name: "infinite", seconds: &inf, wantErr: true},
+		{
+			name: "playability",
+			err:  &ytdlp.PlayabilityError{Client: "IOS", Status: "UNPLAYABLE", Reason: "Video unavailable"},
+		},
+		{
+			name: "http",
+			err:  &ytdlp.HTTPError{StatusCode: 500, URL: "https://www.youtube.com/youtubei/v1/player"},
+		},
+		{
+			name:  "mismatched response id",
+			video: videoWith(func(v *ytdlp.Video) { v.ID = "aaaaaaaaaaa" }),
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
+			provider := newMetadataProvider(&fakeClient{video: tt.video, err: tt.err}, time.Second)
 
-			got, err := parseDuration(tt.seconds)
-			if tt.wantErr {
-				if err == nil {
-					t.Fatalf("parseDuration() error = nil, want error")
-				}
-				return
+			_, err := provider.Song(context.Background(), testVideoID)
+			if err == nil {
+				t.Fatal("Song() error = nil, want error")
 			}
-			if err != nil {
-				t.Fatalf("parseDuration() unexpected error: %v", err)
-			}
-			if got != tt.want {
-				t.Errorf("parseDuration() = %v, want %v", got, tt.want)
+			if strings.Contains(err.Error(), testVideoID.String()) {
+				t.Fatalf("Song() error leaks the video ID: %v", err)
 			}
 		})
-	}
-}
-
-func TestExtractionArgsAreDeterministic(t *testing.T) {
-	t.Parallel()
-
-	got := extractionArgs(domain.VideoID(testVideoID))
-	want := []string{
-		"--ignore-config",
-		"--no-playlist",
-		"--no-warnings",
-		"--dump-single-json",
-		"--",
-		"https://www.youtube.com/watch?v=" + testVideoID,
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("extractionArgs() = %q, want %q", got, want)
-	}
-}
-
-func TestFilterEnv(t *testing.T) {
-	t.Parallel()
-
-	environ := []string{
-		"PATH=/usr/bin",
-		"HOME=/home/user",
-		"GENIUS_TOKEN=secret",
-		"HTTPS_PROXY=http://proxy:8080",
-		"https_proxy=http://proxy:8080",
-		"LC_ALL=en_US.UTF-8",
-		"RANDOM_SECRET=value",
-		"NO_EQUALS",
-	}
-
-	got := filterEnv(environ)
-	want := []string{
-		"PATH=/usr/bin",
-		"HOME=/home/user",
-		"HTTPS_PROXY=http://proxy:8080",
-		"https_proxy=http://proxy:8080",
-		"LC_ALL=en_US.UTF-8",
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("filterEnv() = %q, want %q", got, want)
-	}
-}
-
-func TestBoundedBufferDiscardsOverflow(t *testing.T) {
-	t.Parallel()
-
-	var buffer boundedBuffer
-	buffer.limit = 4
-
-	n, err := buffer.Write([]byte("abcdef"))
-	if err != nil {
-		t.Fatalf("Write() unexpected error: %v", err)
-	}
-	if n != 6 {
-		t.Errorf("Write() n = %d, want 6", n)
-	}
-	if got := string(buffer.Bytes()); got != "abcd" {
-		t.Errorf("Bytes() = %q, want abcd", got)
-	}
-
-	n, err = buffer.Write([]byte("gh"))
-	if err != nil {
-		t.Fatalf("Write() unexpected error: %v", err)
-	}
-	if n != 2 {
-		t.Errorf("Write() n = %d, want 2", n)
-	}
-	if got := string(buffer.Bytes()); got != "abcd" {
-		t.Errorf("Bytes() = %q after overflow, want abcd", got)
 	}
 }
