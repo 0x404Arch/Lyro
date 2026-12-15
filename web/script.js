@@ -68,14 +68,14 @@
       '<span class="k">Lyro</span> <span class="m">— a preview of the CLI</span>',
     );
     addLine(
-      '<span class="m">Type</span> lyro <span class="m">to open the interactive player, or</span> help <span class="m">for commands.</span>',
+      '<span class="m">Type</span> lyro <span class="m">to preview the player concept, or</span> help <span class="m">for commands.</span>',
     );
     addLine("");
   }
 
   function printHelp() {
     addLine(
-      '<span class="k">lyro</span>            open the interactive player',
+      '<span class="k">lyro</span>            preview the future player interface',
     );
     addLine(
       '<span class="k">lyro "&lt;url&gt;"</span>    resolve metadata for a YouTube / YouTube Music link',
@@ -140,7 +140,7 @@
         addLine("Duration: 3:20");
         addLine("Video ID: " + escapeHTML(videoID));
         addLine(
-          '<span class="m">Lyrics lookup and the player are coming next. Run</span> lyro <span class="m">for a preview.</span>',
+          '<span class="m">Demo only: the Lyro CLI can look up lyrics for this link.</span>',
         );
       }, 700);
       return;
