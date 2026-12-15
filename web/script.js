@@ -11,6 +11,7 @@
   var playPauseButton = document.getElementById("pp");
   var status = document.getElementById("stt");
   var installCopyButton = document.getElementById("copy");
+  var installCopyLabel = document.getElementById("copy-label");
   var toastElement = document.getElementById("toast");
 
   var lyrics = [
@@ -396,24 +397,23 @@
   });
 
   installCopyButton.addEventListener("click", function () {
-    var button = this;
     var commands = "go install github.com/0x404Arch/lyro/cmd/lyro@latest";
 
     try {
       navigator.clipboard.writeText(commands).then(
         function () {
-          button.textContent = "Copied";
+          installCopyLabel.textContent = "Copied";
         },
         function () {
-          button.textContent = "Blocked";
+          installCopyLabel.textContent = "Blocked";
         },
       );
     } catch (error) {
-      button.textContent = "Blocked";
+      installCopyLabel.textContent = "Blocked";
     }
 
     setTimeout(function () {
-      button.textContent = "Copy";
+      installCopyLabel.textContent = "Go install";
     }, 1500);
   });
 

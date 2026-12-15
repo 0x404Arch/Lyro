@@ -204,8 +204,8 @@ h1 {
 
 .download-row {
   display: flex;
-  align-items: flex-start;
-  flex-direction: column;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
   margin-bottom: 16px;
 }
@@ -226,6 +226,32 @@ h1 {
 .download-link:hover {
   filter: brightness(1.1);
   transform: translateY(-1px);
+}
+
+.go-install-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 13px 15px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--card) 72%, transparent);
+  color: var(--ink);
+  font: 500 13px/1.2 var(--mono);
+  cursor: pointer;
+  transition: border-color .2s ease, color .2s ease, background .2s ease;
+}
+
+.go-install-button svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+
+.go-install-button:hover {
+  border-color: var(--acc);
+  color: var(--acc);
 }
 
 .download-meta {
@@ -271,72 +297,6 @@ h1 {
   50% {
     box-shadow: 0 0 0 7px rgba(139, 92, 246, 0);
   }
-}
-
-.install {
-  background: #0d0a18;
-  border: 1px solid #2b2150;
-  border-radius: 12px;
-  padding: 14px 14px 14px 18px;
-  font: 400 14px/1.9 var(--mono);
-  color: #e8e4f7;
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  width: min(100%, 520px);
-  margin-top: 12px;
-}
-
-.go-option {
-  width: fit-content;
-  max-width: 100%;
-}
-
-.go-option summary {
-  color: var(--mute);
-  cursor: pointer;
-  font: 400 11px/1.5 var(--mono);
-  transition: color .2s ease;
-}
-
-.go-option summary:hover,
-.go-option[open] summary {
-  color: var(--acc);
-}
-
-.go-option summary::marker {
-  color: var(--acc);
-}
-
-.install .p {
-  color: #8b5cf6;
-  user-select: none
-}
-
-.install .c {
-  color: #9a92bd
-}
-
-.install pre {
-  margin: 0;
-  font: inherit;
-  overflow-x: auto;
-  white-space: pre
-}
-
-.install button {
-  align-self: flex-start;
-  background: #1d1640;
-  color: #e8e4f7;
-  border: 1px solid #3a2d78;
-  border-radius: 6px;
-  font: 500 12px var(--mono);
-  padding: 6px 10px;
-  cursor: pointer
-}
-
-.install button:hover {
-  background: #2a1f5c
 }
 
 .note {
@@ -972,17 +932,13 @@ h1 {
     margin-bottom: 16px
   }
 
-  .install {
-    gap: 10px;
-    padding: 12px 12px 12px 16px
+  .download-row {
+    gap: 8px;
   }
 
-  .install pre {
-    white-space: pre-wrap
-  }
-
-  .install button {
-    align-self: center
+  .download-link,
+  .go-install-button {
+    padding: 12px 14px;
   }
 
   .nav {
@@ -1027,6 +983,23 @@ h1 {
 
   .nx div:nth-of-type(n+2) {
     display: none
+  }
+}
+
+@media (max-width:360px) {
+  .download-row {
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+
+  .download-link,
+  .go-install-button {
+    padding: 11px 10px;
+    font-size: 12px;
+  }
+
+  .go-install-button {
+    gap: 6px;
   }
 }
 

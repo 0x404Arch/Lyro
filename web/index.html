@@ -29,19 +29,16 @@
       <div class="download-row">
         <a class="download-link" href="https://github.com/0x404Arch/Lyro/releases/latest">Download Lyro <span
             aria-hidden="true">→</span></a>
-        <span class="download-meta">macOS · Linux · Windows <i aria-hidden="true"></i> Intel · ARM</span>
+        <button class="go-install-button" id="copy" type="button" aria-label="Copy Go install command"
+          title="Copy Go install command">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+            stroke-linejoin="round" aria-hidden="true">
+            <rect x="8" y="8" width="13" height="13" rx="2" />
+            <path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3" />
+          </svg>
+          <span id="copy-label" aria-live="polite">Install Lyro with Go</span>
+        </button>
       </div>
-      <details class="go-option">
-        <summary>Prefer to install with Go?</summary>
-        <div class="install" id="install">
-          <pre><span class="p">$ </span>go install github.com/0x404Arch/lyro/cmd/lyro@latest</pre>
-          <button id="copy" type="button">Copy</button>
-        </div>
-      </details>
-      <p class="note"><span class="note-dot" aria-hidden="true"></span><span>Lyrics lookup needs
-          <code>GENIUS_TOKEN</code>. Playback is in development.</span></p>
-      <a class="demo-prompt" href="#try">Explore the terminal preview <span class="demo-arrow"
-          aria-hidden="true">→</span></a>
     </section>
 
     <section id="try" aria-label="Interactive Lyro terminal preview; playback is a mockup">
