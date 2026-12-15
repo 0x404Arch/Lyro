@@ -87,14 +87,39 @@ func NewClient(accessToken string, httpClient *http.Client) (*Client, error) {
 // non-song hits, and maps usable hits to candidates. It performs no matching;
 // callers use Match on the returned candidates.
 //
+// Genius matches search phrases literally, so a title laden with packaging such
+// as "Song (Official Video) [4K Remaster]" can return nothing. Search therefore
+// retries once with a looser query when the first request yields no usable song
+// hits. At most two requests are made, and errors other than "no results" are
+// never retried.
+//
 // Search returns an error wrapping domain.ErrSongNotFound when Genius returns
 // no usable song hits. Errors never include the access token or request URL.
 func (c *Client) Search(ctx context.Context, song domain.Song) ([]Candidate, error) {
-	query, err := buildQuery(song)
+	primary, err := buildQuery(song)
 	if err != nil {
 		return nil, fmt.Errorf("genius search: %w", err)
 	}
 
+	candidates, err := c.search(ctx, primary)
+	if err == nil {
+		return candidates, nil
+	}
+	if !errors.Is(err, ErrNoResults) {
+		return nil, err
+	}
+
+	fallback, ok := buildFallbackQuery(song, primary)
+	if !ok {
+		return nil, err
+	}
+
+	return c.search(ctx, fallback)
+}
+
+// search performs one query and maps the results. It returns an error wrapping
+// ErrNoResults when the response contains no usable song hits.
+func (c *Client) search(ctx context.Context, query query) ([]Candidate, error) {
 	body, err := c.fetch(ctx, query.string())
 	if err != nil {
 		return nil, err

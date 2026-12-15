@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -461,6 +462,88 @@ func TestSearchErrorsDoNotLeakSecrets(t *testing.T) {
 		if strings.Contains(message, forbidden) {
 			t.Fatalf("error leaks %q: %q", forbidden, message)
 		}
+	}
+}
+
+func TestSearchRetriesWithALooserQuery(t *testing.T) {
+	t.Parallel()
+
+	var requests atomic.Int32
+	queries := make(chan string, 4)
+
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		queries <- r.URL.Query().Get("q")
+
+		if requests.Load() == 1 {
+			writeJSON(w, `{"meta":{"status":200},"response":{"hits":[]}}`)
+			return
+		}
+
+		writeJSON(w, `{"meta":{"status":200},"response":{"hits":[
+			{"type":"song","index":"song","result":{"id":1,"title":"Song Name","primary_artist":{"name":"Artist"}}}
+		]}}`)
+	})
+
+	candidates, err := client.Search(
+		context.Background(),
+		domain.Song{Title: "Song Name (From the Motion Picture)"},
+	)
+	if err != nil {
+		t.Fatalf("Search() unexpected error: %v", err)
+	}
+	if len(candidates) != 1 {
+		t.Fatalf("Search() returned %d candidates, want 1", len(candidates))
+	}
+	if got := requests.Load(); got != 2 {
+		t.Fatalf("Search() made %d requests, want 2", got)
+	}
+
+	close(queries)
+	var sent []string
+	for q := range queries {
+		sent = append(sent, q)
+	}
+	if len(sent) != 2 || sent[0] != "Song Name (From the Motion Picture)" || sent[1] != "Song Name" {
+		t.Fatalf("Search() queries = %q, want the primary query then the looser one", sent)
+	}
+}
+
+func TestSearchDoesNotRetryWhenHitsExist(t *testing.T) {
+	t.Parallel()
+
+	var requests atomic.Int32
+	client := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		writeJSON(w, `{"meta":{"status":200},"response":{"hits":[
+			{"type":"song","index":"song","result":{"id":1,"title":"Song Name"}}
+		]}}`)
+	})
+
+	if _, err := client.Search(context.Background(), domain.Song{Title: "Song Name (From the Motion Picture)"}); err != nil {
+		t.Fatalf("Search() unexpected error: %v", err)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("Search() made %d requests, want 1", got)
+	}
+}
+
+func TestSearchDoesNotRetryProviderFailures(t *testing.T) {
+	t.Parallel()
+
+	var requests atomic.Int32
+	client := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"meta":{"status":401}}`))
+	})
+
+	_, err := client.Search(context.Background(), domain.Song{Title: "Song Name (From the Motion Picture)"})
+	if !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("Search() error = %v, want errors.Is(..., ErrUnauthorized)", err)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("Search() made %d requests, want 1", got)
 	}
 }
 

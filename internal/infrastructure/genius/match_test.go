@@ -249,6 +249,74 @@ func TestSelectMatch(t *testing.T) {
 			wantID:     1,
 		},
 		{
+			name: "title artist credit is used when metadata has none",
+			song: domain.Song{
+				Title:   "Artist - Song Name (Official Video) (4K Remaster)",
+				Channel: "ArtistVEVO",
+			},
+			candidates: []Candidate{{ID: 1, Title: "Song Name", Artist: "Artist"}},
+			wantID:     1,
+		},
+		{
+			name: "title artist credit rejects a different artist",
+			song: domain.Song{
+				Title:   "Artist A - Song Name",
+				Channel: "Artist A",
+			},
+			candidates: []Candidate{
+				{ID: 1, Title: "Song Name", Artist: "Artist B"},
+				{ID: 2, Title: "Song Name (Remix)", Artist: "Artist A"},
+			},
+			wantErr: ErrLowConfidence,
+		},
+		{
+			name: "promoter channel upload matches through the title credit",
+			song: domain.Song{
+				Title:   "Artist - Song Name [Official Lyric Video]",
+				Channel: "Promoter",
+			},
+			candidates: []Candidate{
+				{ID: 1, Title: "Song Name", Artist: "Artist"},
+				{ID: 2, Title: "Artist - Song Name (Traduction Française)", Artist: "Genius traductions françaises"},
+			},
+			wantID: 1,
+		},
+		{
+			name: "song first title still matches the credited artist",
+			song: domain.Song{
+				Title:   "Song Name | Artist",
+				Channel: "Some Uploader",
+			},
+			candidates: []Candidate{
+				{ID: 1, Title: "Song Name", Artist: "Artist"},
+				{ID: 2, Title: "Song Name", Artist: "Other"},
+			},
+			wantID: 1,
+		},
+		{
+			name: "packaging only bracket is ignored",
+			song: domain.Song{
+				Title:   "Song Name (Official Video Remastered)",
+				Channel: "Artist",
+			},
+			candidates: []Candidate{{ID: 1, Title: "Song Name", Artist: "Artist"}},
+			wantID:     1,
+		},
+		{
+			name: "featured credit in the title still matches",
+			song: domain.Song{
+				Title: "Song Name ft. Other Artist",
+			},
+			candidates: []Candidate{{
+				ID:                1,
+				Title:             "Song Name",
+				TitleWithFeatured: "Song Name (feat. Other Artist)",
+				Artist:            "Artist",
+				FeaturedArtists:   []string{"Other Artist"},
+			}},
+			wantID: 1,
+		},
+		{
 			name: "duplicate hits keep the lowest id",
 			song: domain.Song{Title: "Song Name", Artist: "Artist"},
 			candidates: []Candidate{

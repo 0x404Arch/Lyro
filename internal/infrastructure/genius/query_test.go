@@ -81,10 +81,17 @@ func TestBuildQuery(t *testing.T) {
 			wantTitle: "Song Name - Remix",
 		},
 		{
-			name:      "featured artist is preserved",
+			name:      "featured credit is removed from the query",
 			song:      domain.Song{Title: "Song Name (feat. Other Artist)"},
-			wantQuery: "Song Name (feat. Other Artist)",
-			wantTitle: "Song Name (feat. Other Artist)",
+			wantQuery: "Song Name",
+			wantTitle: "Song Name",
+		},
+		{
+			name:       "unbracketed featured credit is removed from the query",
+			song:       domain.Song{Title: "Song Name ft. Other Artist", Artist: "Artist"},
+			wantQuery:  "Song Name Artist",
+			wantTitle:  "Song Name",
+			wantArtist: "Artist",
 		},
 		{
 			name:      "noise bracket in middle is removed",
@@ -104,6 +111,64 @@ func TestBuildQuery(t *testing.T) {
 			wantQuery: "(Official Video)",
 			wantTitle: "(Official Video)",
 		},
+		{
+			name:      "remaster bracket is packaging",
+			song:      domain.Song{Title: "Song Name (Official Video) (4K Remaster)"},
+			wantQuery: "Song Name",
+			wantTitle: "Song Name",
+		},
+		{
+			name:      "composed packaging bracket",
+			song:      domain.Song{Title: "Song Name (Official Video Remastered)"},
+			wantQuery: "Song Name",
+			wantTitle: "Song Name",
+		},
+		{
+			name:      "release year bracket",
+			song:      domain.Song{Title: "Song Name (Remastered 2011)"},
+			wantQuery: "Song Name",
+			wantTitle: "Song Name",
+		},
+		{
+			name:       "en dash artist credit named by the channel",
+			song:       domain.Song{Title: "Artist – Song Name (Official Video)", Channel: "Artist"},
+			wantQuery:  "Song Name Artist",
+			wantTitle:  "Song Name",
+			wantArtist: "Artist",
+		},
+		{
+			name:       "artist credit survives channel packaging",
+			song:       domain.Song{Title: "Artist - Song Name", Channel: "ArtistVEVO"},
+			wantQuery:  "Song Name Artist",
+			wantTitle:  "Song Name",
+			wantArtist: "Artist",
+		},
+		{
+			name:       "artist credit survives an official channel suffix",
+			song:       domain.Song{Title: "Artist - Song Name", Channel: "Artist Official"},
+			wantQuery:  "Song Name Artist",
+			wantTitle:  "Song Name",
+			wantArtist: "Artist",
+		},
+		{
+			name:      "artist credit is not split without a matching channel",
+			song:      domain.Song{Title: "Artist - Song Name", Channel: "Some Channel"},
+			wantQuery: "Artist - Song Name",
+			wantTitle: "Artist - Song Name",
+		},
+		{
+			name:       "artist metadata is never overwritten",
+			song:       domain.Song{Title: "Artist - Song Name", Artist: "Other Artist", Channel: "Artist"},
+			wantQuery:  "Artist - Song Name Other Artist",
+			wantTitle:  "Artist - Song Name",
+			wantArtist: "Other Artist",
+		},
+		{
+			name:      "packaging remainder never becomes a title",
+			song:      domain.Song{Title: "Song Name - Official Video", Channel: "Song Name"},
+			wantQuery: "Song Name",
+			wantTitle: "Song Name",
+		},
 	}
 
 	for _, tt := range tests {
@@ -122,6 +187,68 @@ func TestBuildQuery(t *testing.T) {
 			}
 			if q.artist != tt.wantArtist {
 				t.Errorf("query.artist = %q, want %q", q.artist, tt.wantArtist)
+			}
+		})
+	}
+}
+
+func TestBuildFallbackQuery(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		song      domain.Song
+		wantQuery string
+		wantOK    bool
+	}{
+		{
+			name:      "keeps only the leading segment",
+			song:      domain.Song{Title: "Artist - Song Name (From the Motion Picture)", Channel: "Artist"},
+			wantQuery: "Song Name Artist",
+			wantOK:    true,
+		},
+		{
+			name:      "drops every bracketed group",
+			song:      domain.Song{Title: "Song Name (From the Motion Picture)"},
+			wantQuery: "Song Name",
+			wantOK:    true,
+		},
+		{
+			name:      "keeps the song when the artist credit is unconfirmed",
+			song:      domain.Song{Title: "Artist - Song Name (From the Motion Picture)", Channel: "Other"},
+			wantQuery: "Song Name",
+			wantOK:    true,
+		},
+		{
+			name:   "already minimal title adds nothing",
+			song:   domain.Song{Title: "Song Name"},
+			wantOK: false,
+		},
+		{
+			name:   "packaging only title adds nothing",
+			song:   domain.Song{Title: "(Official Video)"},
+			wantOK: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			primary, err := buildQuery(tt.song)
+			if err != nil {
+				t.Fatalf("buildQuery() unexpected error: %v", err)
+			}
+
+			fallback, ok := buildFallbackQuery(tt.song, primary)
+			if ok != tt.wantOK {
+				t.Fatalf("buildFallbackQuery() ok = %v, want %v", ok, tt.wantOK)
+			}
+			if !ok {
+				return
+			}
+			if got := fallback.string(); got != tt.wantQuery {
+				t.Fatalf("fallback.string() = %q, want %q", got, tt.wantQuery)
 			}
 		})
 	}

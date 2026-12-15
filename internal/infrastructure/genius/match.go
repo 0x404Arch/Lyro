@@ -74,10 +74,14 @@ type scoredCandidate struct {
 	artistScore float64
 	total       float64
 	versions    versionFlags
+	artistKnown bool
 }
 
 // Match returns the single confident Genius candidate for song. It performs no
 // I/O and never selects a candidate merely because Genius ordered it first.
+//
+// An artist credit carried by the title itself, such as "Artist - Song", is
+// used for scoring when the song has no artist metadata.
 //
 // It returns an error wrapping domain.ErrSongNotFound when no candidate is
 // plausible, and domain.ErrAmbiguousSongMatch when multiple candidates are
@@ -87,19 +91,19 @@ func Match(song domain.Song, candidates []Candidate) (Candidate, error) {
 		return Candidate{}, fmt.Errorf("match genius song: %w", ErrEmptyQuery)
 	}
 
-	return selectMatch(song, candidates)
+	return selectMatch(deriveSong(song), candidates)
 }
 
 // selectMatch scores all candidates and returns the single confident match.
 func selectMatch(song domain.Song, candidates []Candidate) (Candidate, error) {
-	artistKnown := strings.TrimSpace(song.Artist) != ""
+	readings := interpretations(song)
 
 	scored := make([]scoredCandidate, 0, len(candidates))
 	for _, candidate := range candidates {
 		if strings.TrimSpace(candidate.Title) == "" {
 			continue
 		}
-		scored = append(scored, scoreCandidate(song, candidate, artistKnown))
+		scored = append(scored, bestReading(readings, candidate))
 	}
 
 	scored = dedupeCandidates(scored)
@@ -119,7 +123,7 @@ func selectMatch(song domain.Song, candidates []Candidate) (Candidate, error) {
 
 	accepted := make([]scoredCandidate, 0, len(scored))
 	for _, candidate := range scored {
-		if passesThresholds(candidate, artistKnown) {
+		if passesThresholds(candidate) {
 			accepted = append(accepted, candidate)
 		}
 	}
@@ -130,7 +134,7 @@ func selectMatch(song domain.Song, candidates []Candidate) (Candidate, error) {
 
 	if len(accepted) > 1 {
 		margin := ambiguityMarginArtistKnown
-		if !artistKnown {
+		if !accepted[0].artistKnown {
 			margin = ambiguityMarginArtistUnknown
 		}
 		if accepted[0].total-accepted[1].total < margin {
@@ -141,7 +145,61 @@ func selectMatch(song domain.Song, candidates []Candidate) (Candidate, error) {
 	return accepted[0].candidate, nil
 }
 
-func scoreCandidate(song domain.Song, candidate Candidate, artistKnown bool) scoredCandidate {
+// interpretations returns the plausible readings of a song title. YouTube titles
+// place the artist and the song on either side of a separator, and promoter
+// channels upload artist videos under their own name, so the channel cannot
+// always confirm the orientation. Scoring keeps the reading that best explains
+// each candidate, which means a wrong reading cannot win.
+func interpretations(song domain.Song) []domain.Song {
+	readings := []domain.Song{song}
+	if strings.TrimSpace(song.Artist) != "" {
+		return readings
+	}
+
+	prefix, rest, ok := splitArtistPrefix(song.Title)
+	if !ok {
+		return readings
+	}
+
+	readings = append(readings, withCredit(song, rest, prefix))
+	if !isNonIdentitySegment(rest) {
+		readings = append(readings, withCredit(song, prefix, rest))
+	}
+
+	return readings
+}
+
+// withCredit returns a reading of song with a title and artist taken from either
+// side of the separator.
+func withCredit(song domain.Song, title, artist string) domain.Song {
+	derived := song
+	derived.Title = strings.TrimSpace(title)
+	derived.Artist = artistCredit(artist)
+
+	return derived
+}
+
+// artistCredit cleans a credit taken from a title so trailing packaging such as
+// "(Official Video)" cannot dilute the artist comparison.
+func artistCredit(credit string) string {
+	return strings.TrimSpace(cleanTitle(credit))
+}
+
+// bestReading scores candidate under every reading and keeps the highest total.
+func bestReading(readings []domain.Song, candidate Candidate) scoredCandidate {
+	best := scoreCandidate(readings[0], candidate)
+	for _, reading := range readings[1:] {
+		if scored := scoreCandidate(reading, candidate); scored.total > best.total {
+			best = scored
+		}
+	}
+
+	return best
+}
+
+func scoreCandidate(song domain.Song, candidate Candidate) scoredCandidate {
+	artistKnown := strings.TrimSpace(song.Artist) != ""
+
 	title := titleScore(song.Title, candidate)
 	artist := 0.0
 	base := title
@@ -161,13 +219,14 @@ func scoreCandidate(song domain.Song, candidate Candidate, artistKnown bool) sco
 		artistScore: artist,
 		total:       total,
 		versions:    candidateVersions,
+		artistKnown: artistKnown,
 	}
 }
 
-func passesThresholds(candidate scoredCandidate, artistKnown bool) bool {
+func passesThresholds(candidate scoredCandidate) bool {
 	minTitle := minTitleScoreArtistUnknown
 	minTotal := minTotalArtistUnknown
-	if artistKnown {
+	if candidate.artistKnown {
 		minTitle = minTitleScoreArtistKnown
 		minTotal = minTotalArtistKnown
 		if candidate.artistScore < minArtistScore {
@@ -217,31 +276,44 @@ func titleScore(songTitle string, candidate Candidate) float64 {
 	return best
 }
 
+// featuredArtistWeight discounts a candidate whose only match is a featured
+// credit. A cover that lists the original artist as a guest must not tie with
+// the original recording.
+const featuredArtistWeight = 0.5
+
+// artistScore measures how well the supplied credit matches the candidate's
+// primary artist. Featured credits are compared too, but only partially, so a
+// collaboration still matches while a cover does not.
 func artistScore(input string, candidate Candidate) float64 {
 	input = strings.TrimSpace(input)
 	if input == "" {
 		return 0
 	}
 
-	candidateNames := candidateArtistNames(candidate)
-	if len(candidateNames) == 0 {
+	primary := nameSimilarity(input, candidate.Artist)
+
+	featured := 0.0
+	for _, name := range candidateFeaturedNames(candidate) {
+		featured = maxFloat(featured, nameSimilarity(input, name))
+	}
+
+	return maxFloat(primary, featuredArtistWeight*featured)
+}
+
+// nameSimilarity compares a supplied artist credit with one candidate name. It
+// tolerates collaboration lists, a leading "The" and punctuation differences.
+func nameSimilarity(input, name string) float64 {
+	name = strings.TrimSpace(name)
+	if name == "" {
 		return 0
 	}
 
-	best := 0.0
-	for _, name := range candidateNames {
-		best = maxFloat(best, similarityWithThe(input, name))
-		best = maxFloat(best, artistCoverage(input, name))
-		for _, inputPart := range splitArtists(input) {
-			for _, namePart := range splitArtists(name) {
-				best = maxFloat(best, similarityWithThe(inputPart, namePart))
-			}
+	best := maxFloat(similarityWithThe(input, name), artistCoverage(input, name))
+	for _, inputPart := range splitArtists(input) {
+		for _, namePart := range splitArtists(name) {
+			best = maxFloat(best, similarityWithThe(inputPart, namePart))
 		}
 	}
-
-	combined := strings.Join(candidateNames, " ")
-	best = maxFloat(best, similarityWithThe(input, combined))
-	best = maxFloat(best, artistCoverage(input, combined))
 
 	return best
 }
@@ -285,11 +357,10 @@ func meaningfulArtistTokens(s string) []string {
 	return meaningful
 }
 
-func candidateArtistNames(candidate Candidate) []string {
-	names := make([]string, 0, len(candidate.FeaturedArtists)+3)
-	if strings.TrimSpace(candidate.Artist) != "" {
-		names = append(names, candidate.Artist)
-	}
+// candidateFeaturedNames lists the guest credits the candidate supplies,
+// including those carried by the title rather than an explicit field.
+func candidateFeaturedNames(candidate Candidate) []string {
+	names := make([]string, 0, len(candidate.FeaturedArtists)+2)
 	names = append(names, candidate.FeaturedArtists...)
 	names = append(names, featuredNames(candidate.Title)...)
 	names = append(names, featuredNames(candidate.TitleWithFeatured)...)
@@ -377,13 +448,16 @@ func featuredNames(s string) []string {
 	return names
 }
 
+// featureMarkers are the credit markers YouTube and Genius use for featured
+// artists, ordered so the longest spelling wins.
+var featureMarkers = []string{"featuring", "feat.", "feat", "ft.", "ft"}
+
 func featureMarker(s string) (index, length int, ok bool) {
 	lower := strings.ToLower(s)
-	markers := []string{"featuring", "feat.", "feat", "ft.", "ft"}
 	bestIndex := -1
 	bestLength := 0
 
-	for _, marker := range markers {
+	for _, marker := range featureMarkers {
 		offset := 0
 		for {
 			found := strings.Index(lower[offset:], marker)
