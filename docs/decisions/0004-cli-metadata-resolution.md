@@ -4,14 +4,17 @@
 - Date: 2026-12-07
 - Deciders: Lyro project owner
 
-> ADR 0005 removes `YOUTUBE_API_KEY` and replaces the YouTube Data API adapter
-> with `yt-dlp`. The CLI contracts, output format and error mapping in this ADR
-> remain authoritative except where noted below.
+> ADR 0005 removed `YOUTUBE_API_KEY` and replaced the YouTube Data API adapter
+> with `yt-dlp`; ADR 0006 replaced that process with the `yt-dlp-go` library.
+> The CLI contracts, output format and error mapping in this ADR remain
+> authoritative except where noted below. ADR 0007 superseded the
+> metadata-only scope: the CLI now uses `LookupService` and prints lyrics after
+> the metadata block.
 
 ## Context
 
 ADR 0001 defined URL validation and ADR 0002 defined the metadata and lookup
-ports, including the YouTube metadata adapter (now `yt-dlp`; see ADR 0005).
+ports, including the YouTube metadata adapter (now `yt-dlp-go`; see ADR 0006).
 `LookupService` orders
 metadata resolution before lyrics retrieval, but no lyrics provider exists, so
 the end-to-end lookup use case cannot succeed yet.
@@ -63,7 +66,8 @@ type ResolverFactory func() (SongResolver, error)
 
 `Run` and `NewRootCommand` accept a `ResolverFactory`. The command validates
 Cobra arguments and the URL shape before calling the factory. This ordering is
-deliberate: an invalid URL remains exit code 2 even when `yt-dlp` is unavailable.
+deliberate: an invalid URL remains exit code 2 even when the metadata provider
+cannot reach YouTube.
 The factory is also what makes CLI tests network-free — a fake returns
 a fake `SongResolver`.
 
@@ -79,7 +83,7 @@ Infrastructure composition lives in `cmd/lyro/main.go`, not in `internal/cli`:
 3. Pass the factory to `cli.Run`.
 
 The provider is constructed lazily, only after URL validation. No credential is
-read. A missing `yt-dlp` is reported at resolution time, so it cannot mask a URL
+read. A provider failure is reported at resolution time, so it cannot mask a URL
 or argument error. No dotenv dependency is introduced.
 
 ### Output contract
@@ -122,8 +126,8 @@ tracking parameters, titles and credentials are never logged.
   failures cannot mask usage errors.
 - `ResolveService` and `LookupService` share one URL-validation ordering, so
   future changes cannot make them diverge silently.
-- `Artist` and `Album` will usually be absent because `yt-dlp` does not
-  reliably identify them. Consumers must handle that.
+- `Artist` and `Album` will usually be absent because the YouTube player
+  response does not reliably identify them. Consumers must handle that.
 - Wiring lyrics later adds a provider adapter and one factory dependency; the
   CLI contract and output format may then gain a lyrics view or TUI.
 

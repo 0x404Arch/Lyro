@@ -16,7 +16,7 @@ Use the standard Go `testing` package by default. Add a third-party testing libr
 Prioritize tests in this order:
 1. Pure unit tests for URL parsing, normalization, and song matching.
 2. Application tests using fake provider implementations.
-3. External-process adapter tests using a fake command runner.
+3. Provider adapter tests using fake clients.
 4. HTTP adapter tests using `httptest.Server`.
 5. CLI command tests for argument validation and output behaviour.
 6. A small number of opt-in integration tests for live external APIs, if genuinely needed.
@@ -44,20 +44,18 @@ Prioritize tests in this order:
 - Extra query parameters.
 - Empty input.
 
-### Metadata Extraction (yt-dlp)
-- Successful extraction with a fake command runner.
-- Exact executable name and argument vector.
-- Channel fallback to `uploader`.
-- Empty video ID, with no process execution.
-- Missing executable (`exec.ErrNotFound` and `fs.ErrNotExist`).
-- Non-zero exit and `WaitDelay` expiry.
-- Invalid JSON.
+### Metadata Resolution (yt-dlp-go)
+- Successful resolution with a fake video client.
+- Only the validated video ID is passed to the client.
+- Metadata-only fallback when the library returns a video with a format error.
+- Empty video ID, with no client call.
 - Missing, blank or mismatched video ID.
 - Missing title.
-- Missing, negative or overflowing duration.
-- Oversized output.
+- Missing or non-positive duration.
+- Playability, HTTP and invalid-ID error mapping.
+- HTTP errors take precedence over playability errors in a joined error.
 - Timeout and context cancellation.
-- Errors never contain the video ID, URL, stdout or stderr.
+- Errors never contain the video ID or a raw URL.
 
 ### Genius Search and Matching
 - No result.
@@ -94,11 +92,11 @@ Use `httptest.NewServer` to simulate HTTP provider endpoints. Assert:
 - Response decoding and validation.
 - Request cancellation and timeout behaviour where practical.
 
-External-process adapters such as `yt-dlp` do not use `httptest`; inject a fake
-command runner instead.
+The YouTube metadata adapter uses the `yt-dlp-go` library, not `httptest`;
+inject a fake video client instead.
 
-Never make ordinary unit tests call real YouTube, `yt-dlp`, or Genius endpoints.
-Use a fake command runner for external-process adapters.
+Never make ordinary unit tests call real YouTube, the `yt-dlp-go` library, or
+Genius endpoints. Use a fake video client for metadata resolution.
 
 ## Commands
 

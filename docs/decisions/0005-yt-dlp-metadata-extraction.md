@@ -1,8 +1,13 @@
 # ADR 0005: yt-dlp Metadata Extraction
 
-- Status: Accepted
+- Status: Superseded by ADR 0006 (metadata transport)
 - Date: 2026-12-07
 - Deciders: Lyro project owner
+
+> ADR 0006 replaces the external `yt-dlp` process with the `yt-dlp-go` library.
+> The rationale for avoiding the YouTube Data API and the provider port remain
+> valid; the process invocation, environment filtering and stderr-based error
+> taxonomy described below are historical.
 
 ## Context
 

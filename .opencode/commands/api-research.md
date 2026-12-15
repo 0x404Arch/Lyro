@@ -40,11 +40,11 @@ For YouTube integration, investigate:
 
 - Supported YouTube URL formats.
 - Video ID extraction.
-- Metadata availability through the external `yt-dlp` executable.
+- Metadata availability through the `yt-dlp-go` library.
 - Song title, channel and duration extraction.
-- `yt-dlp` installation and version requirements.
-- Subprocess safety: argv arrays, `--ignore-config`, environment scrubbing,
-  timeouts and bounded output.
+- Library pinning, InnerTube client-profile staleness and upgrade requirements.
+- Request safety: only the validated video ID is sent, HTTP timeouts are
+  explicit, context cancellation is respected and responses are validated.
 
 Do not propose the YouTube Data API or a Google API key. Lyro deliberately avoids
 that dependency.

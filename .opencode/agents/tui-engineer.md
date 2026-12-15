@@ -23,7 +23,7 @@ The current Phase 1 workflow is:
 4. Search for matching lyrics.
 5. Display lyrics in the terminal.
 
-> An interactive TUI is a potential future enhancement, not part of the current Phase 1 scope.
+> The interactive TUI is part of Phase 1. The CLI opens it when stdin and stdout are terminals; `lyro` opens the URL prompt and `lyro <url>` starts loading immediately. Use `--no-tui` or a non-TTY stream for plain text.
 
 ## Agent Collaboration
 
@@ -57,7 +57,7 @@ The TUI Engineer is a domain specialist, not a workflow coordinator.
 - Bubbles — reusable UI components
 - Cobra — CLI commands and argument handling
 
-Follow existing project dependencies and conventions. Do not introduce these dependencies until the TUI feature is explicitly approved.
+Follow existing project dependencies and conventions. Bubble Tea, Bubbles and Lip Gloss are approved TUI dependencies.
 
 ## Core Responsibilities
 
@@ -176,7 +176,7 @@ Do not rely exclusively on manual terminal testing.
 ## Constraints
 
 - Do not implement TUI functionality unless explicitly requested.
-- Do not introduce Bubble Tea dependencies into the current CLI unnecessarily.
+- Keep Bubble Tea, Bubbles and Lip Gloss dependencies confined to `internal/tui`.
 - Do not modify application or domain architecture without justification.
 - Do not implement audio playback, streaming or playlist management.
 - Do not duplicate existing CLI or application logic.

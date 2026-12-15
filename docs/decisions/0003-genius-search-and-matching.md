@@ -1,8 +1,12 @@
 # ADR 0003: Genius Song Search and Matching
 
-- Status: Accepted
+- Status: Amended by ADR 0007 (lyrics retrieval from song pages)
 - Date: 2026-12-07
 - Deciders: Lyro project owner
+
+> ADR 0007 composes this search and matching with Genius song pages to retrieve
+> full lyrics. Statements below that lyrics retrieval is out of scope or that
+> Lyro does not read song pages are superseded by that decision.
 
 ## Context
 
